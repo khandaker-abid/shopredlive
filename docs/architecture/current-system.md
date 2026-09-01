@@ -28,6 +28,11 @@ Configuration that *is* read from the environment (`.env.local`):
 
 ## Context / container view
 
+![Current system: browser, Next.js :3000, Express :8000, MongoDB, uploads disk, Stripe and SignalHouse](img/current-system.png)
+
+Source: [`diagrams/current_system.py`](diagrams/current_system.py). The same
+view as Mermaid (renders inline on GitHub):
+
 ```mermaid
 flowchart LR
     student(["Student<br/>browser"])
