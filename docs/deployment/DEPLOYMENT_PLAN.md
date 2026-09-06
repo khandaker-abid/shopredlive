@@ -114,3 +114,48 @@ Checked against `main` (`b7eaa9f`):
    `process.env.NEXT_PUBLIC_BACKEND_URL` (e.g. `src/components/SellForm.js`),
    which Next.js inlines at build time. The frontend image has to be built
    with the public URL of the API, not an internal cluster address.
+
+## Planned cluster
+
+Single-node Kubernetes cluster on the VM.
+
+```
+                Internet / campus network
+                          |
+                  Ingress controller (:80/:443)
+                   /                     \
+      host shopredlive.<domain>   host api.shopredlive.<domain>
+                 |                          |
+   Service frontend (:3000)       Service backend (:8000)
+                 |                          |
+   Deployment frontend            Deployment backend ---- PVC uploads
+   (Next.js pages + API routes)   (Express API)
+                 \                          /
+                  Service mongo (:27017, ClusterIP only)
+                            |
+                  Deployment mongo ---- PVC mongo-data
+```
+
+- **One node** to start. Everything runs in a `shopredlive` namespace.
+- **Ingress** is the only thing exposed outside the cluster. It routes the site
+  host to the frontend and the API host to the backend. MongoDB is never
+  exposed.
+- **Secrets**: Stripe keys (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`), the
+  SignalHouse key (`SIGNALHOUSE_API_KEY`) and the MongoDB credentials /
+  connection string go in Kubernetes Secrets and are injected as env vars.
+  Nothing real gets committed; we commit a template with placeholders.
+- **Health checks**: readiness and liveness probes on each Deployment.
+  Backend: `GET /` on :8000 (returns 200). Frontend: `GET /` on :3000. Mongo:
+  `mongosh --eval "db.adminCommand('ping')"` or a TCP check on 27017.
+- **Persistent storage**: one PersistentVolumeClaim for MongoDB's `/data/db`
+  and one for the backend's `/app/uploads` so product images survive pod
+  restarts (see item 3 above).
+
+## Rough timeline
+
+| When | What |
+|---|---|
+| September | This plan; pick a local Kubernetes distro |
+| Early Nov | Env vars in `server.js`, backend + frontend Dockerfiles, Compose |
+| Mid Nov | Kubernetes manifests, PVCs, local cluster script, system design doc |
+| Early Dec | Ingress, Secrets, VM deployment steps (pending VM access) |
