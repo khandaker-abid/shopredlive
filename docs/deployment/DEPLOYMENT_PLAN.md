@@ -159,3 +159,32 @@ Single-node Kubernetes cluster on the VM.
 | Early Nov | Env vars in `server.js`, backend + frontend Dockerfiles, Compose |
 | Mid Nov | Kubernetes manifests, PVCs, local cluster script, system design doc |
 | Early Dec | Ingress, Secrets, VM deployment steps (pending VM access) |
+
+## Making it more niche
+
+Beyond deployment, the team talked about what makes ShopRedLive more than a
+generic Craigslist clone for SBU.
+
+Already in the app:
+- **SBU-only sign-up.** `src/app/signup/page.js` (line 25) and
+  `src/app/api/auth/register/route.js` (line 10) check for a
+  `@stonybrook.edu` / `*.stonybrook.edu` email for verified student status.
+- **Campus meetup map.** `src/components/CampusMap.js` lets buyers and sellers
+  pick a campus area (Main, South, East, West, HSC) for meetups, and orders
+  carry a `meetup` field with a `pending_meetup` status.
+
+Main missing feature:
+- **Club storefronts.** Several clubs have asked for a page where the club
+  (not an individual student) can sell merch, bake-sale items, event tickets,
+  etc. Needs: a club/organization entity with multiple managers, a public
+  storefront page listing the club's products, and payouts to the club's
+  Stripe account rather than a personal one.
+
+Other ideas:
+- **Move-in / move-out listings.** A seasonal category or landing page around
+  move-in (August) and move-out (May) for furniture, mini-fridges, etc.
+- **Textbook listings.** Let sellers tag a listing with a course code
+  (e.g. CSE 316) so buyers can search by class.
+- **Suggested meetup spots.** Use the campus map to suggest specific, safe,
+  public meetup spots (SAC, library, Union) based on where buyer and seller
+  are, instead of just a campus area.
