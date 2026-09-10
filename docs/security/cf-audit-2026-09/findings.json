@@ -1,0 +1,2686 @@
+[
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:auth:attacker-triggerable-account-lockout",
+  "title": "Any unauthenticated caller can lock any account out of login with 5 requests, then keep it locked with 1 request per 30 minutes",
+  "description": "POST /users/verify-login on Express has no CAPTCHA. Each wrong password increments the target account's failedLoginAttempts, and once the count reaches 5 it sets lockUntil 30 minutes ahead. Both Express (server.js:294) and the Next UI login (login/route.js:65) check isLocked() before the password, so the owner gets 423 even with the correct password. Only a successful login or a password reset resets failedLoginAttempts. Lock expiry does not reset it, so after the first lock, one wrong attempt per expiry (count 6, 7, ...) re-arms another 30-minute lock. The per-key rate limit (8 per 15 minutes, keyed on X-Forwarded-For, the body email and User-Agent) does not stop 5 attempts, and its key is caller-chosen. Target emails are published by unauthenticated GET /users and GET /db. The Next route reaches the same lock behind a cheap proof-of-work CAPTCHA.",
+  "root_cause": "The lockout counter and lock are stored per target account and incremented by unauthenticated failures from any source (server.js:299-304; src/app/api/auth/login/route.js:30-36). The lock is checked before password verification (server.js:294; login/route.js:65), and the counter is not reset when a lock expires.",
+  "intended_behavior": "Failed attempts by a third party should throttle that source (per IP or device, with CAPTCHA escalation or progressive delay) and must not prevent the legitimate owner, who presents the correct password (and MFA), from signing in.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 281,
+    "scope": "POST /users/verify-login",
+    "description": "Unauthenticated JSON {email,password}. The rate limit at 283 allows 8 per (X-Forwarded-For, email, User-Agent) key per 15 minutes. There is no CAPTCHA."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 300,
+    "scope": "POST /users/verify-login",
+    "description": "On a bcrypt mismatch, failedLoginAttempts += 1. At >= 5, lockUntil = now + 30 min (302), saved to the shared User document (304)."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/models/users.js",
+    "line": 102,
+    "scope": "UserSchema.methods.isLocked",
+    "description": "isLocked() is true while lockUntil is in the future."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 294,
+    "scope": "POST /users/verify-login",
+    "description": "Returns 423 'Account locked' before bcrypt.compare, so the owner's correct password is refused. The same check-before-password is at src/app/api/auth/login/route.js:65."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 220,
+    "description": "GET /users (no auth) returns every user with email (the select excludes only password, reset and MFA hashes), so targets are discoverable."
+   },
+   {
+    "file": "server/server.js",
+    "line": 348,
+    "description": "failedLoginAttempts is reset only on successful login (348), so after the first lock it stays >= 5 and one further wrong attempt re-locks."
+   },
+   {
+    "file": "src/app/api/auth/login/route.js",
+    "line": 30,
+    "description": "recordLoginFailure applies the same 5-attempt, 30-minute lock in the Next UI login against the User collection, and isLocked is checked at line 65 before validatePassword at 69."
+   },
+   {
+    "file": "src/app/api/auth/password-reset/route.js",
+    "line": 86,
+    "description": "Password reset clears failedLoginAttempts and lockUntil, but the attacker can re-lock with 5 more requests."
+   },
+   {
+    "file": "server/services/security.js",
+    "line": 74,
+    "description": "The rate-limit key uses the client-supplied X-Forwarded-For, email and User-Agent, and the limit (8) exceeds the 5 failures needed."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None. An anonymous caller who knows the victim's email, which is public via GET /users or GET /db."
+   },
+   {
+    "kind": "data_state",
+    "description": "The victim account exists. To keep it locked, the attacker sends one wrong attempt after each 30-minute expiry (5 attempts only for the first lock or after a reset or successful login)."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Anonymous internet client holding only the victim's email address.",
+   "payloads": [
+    "POST /users/verify-login {\"email\":\"<victim email>\",\"password\":\"wrongN\"} sent 5 times, then once after each lock expiry"
+   ],
+   "instructions": [
+    "In the parent-provided harness (fake mongoose/bcrypt), create a dummy user with a known password hash.",
+    "Invoke POST /users/verify-login 5 times with that email and wrong passwords from one X-Forwarded-For/User-Agent.",
+    "Invoke POST /users/verify-login with the correct password from a different X-Forwarded-For/User-Agent and observe 423.",
+    "Set the dummy document's lockUntil to the past (simulating expiry), send one wrong attempt, then retry the correct password and observe 423 again."
+   ],
+   "observed_result": "5 x 401 {validEmail:true,validPassword:false}, then failedLoginAttempts=5 and lockUntil 30 minutes ahead. The owner's correct password returns 423 'Account locked'. After expiry, one wrong attempt sets failedLoginAttempts=6 with a new 30-minute lock, and the owner gets 423 again. Next /api/auth/login behaves the same (423 before the password check). Fidelity: fake bcrypt and mongoose. The lock logic is plain JavaScript on document fields and does not depend on them."
+  },
+  "remediation": {
+   "strategy": "Do not let unauthenticated failures deny the owner. Throttle failures per source (IP or device, using the platform-provided client IP rather than raw X-Forwarded-For), add CAPTCHA escalation on Express as on Next, and replace the hard account lock with a progressive delay. Alternatively, let a correct password plus MFA from a known device through a lock. Reset the counter when a lock expires.",
+   "code_changes": [
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "// /users/verify-login: verify first; a lock only blocks unknown devices\nconst match = await bcrypt.compare(String(password || ''), user.password);\nconst deviceIsKnown = (user.knownDevices || []).some(d => d.fingerprint === buildDeviceFingerprint(req) && d.trusted !== false);\nif (user.isLocked() && !(match && deviceIsKnown)) {\n  return res.status(423).json({ error: 'Account locked' });\n}\nif (!match) {\n  if (user.lockUntil && user.lockUntil.getTime() <= Date.now()) user.failedLoginAttempts = 0;\n  user.failedLoginAttempts = (user.failedLoginAttempts || 0) + 1;\n  if (user.failedLoginAttempts >= 5) user.lockUntil = new Date(Date.now() + 30 * 60 * 1000);\n  await user.save();\n  return res.status(401).json({ validPassword: false });\n}"
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "Unauthenticated, with no CAPTCHA on Express. It takes 5 small requests per victim and then 1 per 30 minutes, and every target email is published by /users and /db."
+   },
+   "impact": {
+    "score": "medium",
+    "reason": "Denies new logins through both Express and the Next UI for any or all users, indefinitely. There is no data compromise, and sessions already held as localStorage identities are unaffected."
+   },
+   "overall_severity": "medium"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "The logic is fully visible in source and was independently reproduced on both login paths. It does not depend on harness fidelity limits."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:auth:login-captcha-bypass",
+  "title": "Login CAPTCHA bypass: Express /users/verify-login has none, and Next login skips it whenever mfaChallengeId is set",
+  "description": "The PoW CAPTCHA that gates Next /api/auth/login is checked only when the body has no mfaChallengeId, and any string skips it. The parallel Express /users/verify-login never checks a CAPTCHA. Both routes verify the password and return a validPassword oracle. On the Next route, a correct password from an already-known device completes a full login without a CAPTCHA by sending a bogus mfaChallengeId.",
+  "root_cause": "The CAPTCHA check depends on the absence of a client-supplied field (login/route.js:51) and is missing from the parallel Express login route (server.js:281-306).",
+  "intended_behavior": "Every password-verifying request presents a valid CAPTCHA. Otherwise it must be bound to a server-issued challenge for the same account created by a CAPTCHA-verified first leg.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 281,
+    "scope": "POST /users/verify-login",
+    "description": "Accepts email and password with no CAPTCHA."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 298,
+    "scope": "POST /users/verify-login",
+    "description": "bcrypt.compare runs and the response reveals validPassword."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "src/app/api/auth/login/route.js",
+    "line": 51,
+    "description": "The CAPTCHA is verified only if !mfaChallengeId, and any non-empty value skips it."
+   },
+   {
+    "file": "src/app/api/auth/login/route.js",
+    "line": 69,
+    "description": "The password is verified after the skipped CAPTCHA gate, so the bypass yields a password oracle."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None."
+   },
+   {
+    "kind": "data_state",
+    "description": "Per-account lockout (5 failures per 30 minutes, checked before compare) still bounds guessing against a single account."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Unauthenticated client in the local harness.",
+   "payloads": [
+    "POST /users/verify-login {email,password} (no captcha)",
+    "POST /api/auth/login {email,password,mfaChallengeId:'anything'} (no captcha)",
+    "POST /api/auth/login {email,password} (no captcha, control)"
+   ],
+   "instructions": [
+    "Call each route without a captcha field and compare the responses with the control request."
+   ],
+   "observed_result": "Express returned 401 {validEmail:true,validPassword:false} with no CAPTCHA demanded. Next with mfaChallengeId:'anything' returned 401 {validPassword:false} instead of a CAPTCHA rejection. Next without it returned 400 'CAPTCHA verification failed'. From a known device, the correct password plus a bogus mfaChallengeId returned 200 validPassword:true. Harness fidelity: fake mongoose (no schema validation/casting), deterministic fake bcrypt, express/Next middleware no-ops; the path relies on none of these because source has no auth middleware."
+  },
+  "remediation": {
+   "strategy": "Require a CAPTCHA on Express /users/verify-login, or retire that route in favour of the Next route. On the Next route, skip the CAPTCHA only when mfaChallengeId matches the account's active server-side challenge issued after a CAPTCHA-verified first leg, and check that before verifying the password."
+  },
+  "severity": {
+   "likelihood": {
+    "score": "medium",
+    "reason": "Trivially reachable without authentication."
+   },
+   "impact": {
+    "score": "low",
+    "reason": "Per-account lockout still limits password guessing. The main effects are unthrottled credential spraying across accounts and lockout-based denial of service."
+   },
+   "overall_severity": "low"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "Source and an independent local run agree, including a control request."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:auth:mfa-no-attempt-limit-spoofable-rate-key",
+  "title": "MFA challenge has no attempt limit, and the login rate limit is keyed on a client-chosen X-Forwarded-For",
+  "description": "verifyMfaChallenge never counts failures or invalidates a challenge on a wrong code. Wrong MFA codes do not increment failedLoginAttempts on either login route. The only throttle is checkRateLimit, keyed on the first X-Forwarded-For value. On the Next route the email part of the key is always empty, because req.body is undefined on a Request. A password holder who rotates XFF can therefore submit unlimited guesses against one 10-minute challenge. The code is a 6-digit Math.random value.",
+  "root_cause": "No per-challenge attempt counter (src/lib/security.js:184-187; server/services/security.js mirrors it), MFA failures excluded from lockout (login/route.js:119-121; server.js:342-345), and the rate-limit key derived from an untrusted header (src/lib/security.js:11-19,73-78).",
+  "intended_behavior": "Invalidate a challenge after a few wrong codes, count MFA failures toward lockout, key rate limits on a trusted client address plus the account, and generate codes with crypto.randomInt.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "src/app/api/auth/login/route.js",
+    "line": 118,
+    "scope": "POST",
+    "description": "Second leg submits mfaChallengeId and mfaCode, together with the known password."
+   },
+   {
+    "kind": "propagation",
+    "file": "src/lib/security.js",
+    "line": 77,
+    "scope": "createRateLimitKey",
+    "description": "Key is the attacker-chosen first XFF value plus a hash of (empty email, user-agent)."
+   },
+   {
+    "kind": "propagation",
+    "file": "src/lib/security.js",
+    "line": 185,
+    "scope": "verifyMfaChallenge",
+    "description": "A mismatch returns invalid_code without consuming or counting the challenge."
+   },
+   {
+    "kind": "sink",
+    "file": "src/app/api/auth/login/route.js",
+    "line": 120,
+    "scope": "POST",
+    "description": "Returns 401 without recordLoginFailure, so the challenge stays live for further guesses."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "src/lib/security.js",
+    "line": 150,
+    "description": "6-digit code from Math.random (900,000 values)."
+   },
+   {
+    "file": "server/server.js",
+    "line": 342,
+    "description": "Express /users/verify-login has the same unbounded verification. Its rate key includes the email but still uses the XFF first value."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "The caller knows the target's password (first factor)."
+   },
+   {
+    "kind": "network_routing",
+    "description": "The deployed ingress must forward a client-supplied first X-Forwarded-For value. This is not source-visible; the code trusts the header unconditionally. Without it the per-IP limit (8 per 15 minutes) leaves guessing practical only with many source addresses."
+   },
+   {
+    "kind": "timing_dependency",
+    "description": "Each challenge expires after 10 minutes. Expected work is about 6e5 guesses for a 50% chance, spread over repeated challenges."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Holder of a dummy user's password on a new device, in the local harness.",
+   "payloads": [
+    "40x POST /api/auth/login {email,password,mfaChallengeId,mfaCode:'1000NN'} with X-Forwarded-For 192.0.2.<10+i>",
+    "12x the same with a fixed X-Forwarded-For (control)",
+    "20x POST /users/verify-login {email,password,mfaChallengeId,mfaCode} with rotated XFF"
+   ],
+   "instructions": [
+    "Trigger MFA from a new device with the correct password.",
+    "Submit wrong codes, rotating XFF on each request.",
+    "Check the user's failedLoginAttempts and mfa.activeChallengeId.",
+    "Submit the correct code."
+   ],
+   "observed_result": "Rotated XFF: 0 of 40 requests were rate-limited, all returned invalid_code, failedLoginAttempts stayed 0, and the challenge stayed active. The correct code then returned 200. Fixed XFF control: 4 of 12 returned 429. Express: 0 of 20 returned 429. Harness fidelity: fake mongoose (no schema validation/casting), deterministic fake bcrypt, express/Next middleware no-ops; the path relies on none of these because source has no auth middleware."
+  },
+  "remediation": {
+   "strategy": "Add an attempts counter to each challenge and invalidate it after 5 wrong codes. Count MFA failures toward lockout. Use crypto.randomInt for codes. Derive the client IP only from a configured trusted proxy hop, and include the account in the rate-limit key."
+  },
+  "severity": {
+   "likelihood": {
+    "score": "low",
+    "reason": "Requires the password, roughly 6e5 online guesses, and an ingress that passes a client-chosen XFF (not source-visible)."
+   },
+   "impact": {
+    "score": "high",
+    "reason": "Defeats the only step-up control for new-device logins."
+   },
+   "overall_severity": "medium"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "The missing attempt limit and the header-trusting key were reproduced on the real handlers, with a fixed-XFF control. The remaining unknown is ingress header handling, which is reflected in likelihood."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:auth:next-plaintext-password-storage",
+  "title": "Next.js register and password-reset routes store user passwords in plaintext",
+  "description": "POST /api/auth/register (the endpoint the Next signup page calls) and PATCH /api/auth/password-reset write the submitted password string straight into User.password. src/models/User.js declares no pre('save') hashing hook, so every account created or reset through the primary UI stores a reusable plaintext password in MongoDB. The Express /register sibling bcrypt-hashes. A reset also overwrites an existing valid bcrypt hash with plaintext. Because validatePassword runs bcrypt.compare against the stored value, these accounts then fail to log in. The plaintext is readable by anyone who can read the users collection (database or backup access). It is also readable through any API response that returns full user documents: in this codebase, anonymous Express PATCH /product/:id returns populate('seller buyer') with the password field (that leak is owned by another finding).",
+  "root_cause": "Registration and password-reset logic were reimplemented in Next route handlers without the encrypt() bcrypt step used by Express (server/server.js:144-146, 440), and the Next User model relies on callers to hash but has no pre-save hook.",
+  "intended_behavior": "Every write of User.password, on every route, stores only a salted bcrypt hash, matching Express encrypt().",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "src/app/api/auth/register/route.js",
+    "line": 13,
+    "scope": "POST /api/auth/register",
+    "description": "Anonymous registration handler, called by src/app/signup/page.js:54."
+   },
+   {
+    "kind": "propagation",
+    "file": "src/app/api/auth/register/route.js",
+    "line": 30,
+    "scope": "POST /api/auth/register",
+    "description": "password = String(body.password), taken verbatim from the request body."
+   },
+   {
+    "kind": "propagation",
+    "file": "src/app/api/auth/register/route.js",
+    "line": 48,
+    "scope": "POST /api/auth/register",
+    "description": "The raw password is passed to new UserModel({... password ...})."
+   },
+   {
+    "kind": "sink",
+    "file": "src/app/api/auth/register/route.js",
+    "line": 68,
+    "scope": "POST /api/auth/register",
+    "description": "user.save() persists the plaintext; src/models/User.js has no pre-save hook."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "src/app/api/auth/password-reset/route.js",
+    "line": 83,
+    "description": "The reset PATCH assigns user.password = newPassword (raw body value, line 63) and saves it at line 88 without hashing."
+   },
+   {
+    "file": "src/models/User.js",
+    "line": 10,
+    "description": "password: { type: String, required: true }; the model declares no pre('save') hook or hashing anywhere."
+   },
+   {
+    "file": "src/models/User.js",
+    "line": 93,
+    "description": "validatePassword uses bcrypt.compare against the stored value, so accounts stored in plaintext cannot log in."
+   },
+   {
+    "file": "server/server.js",
+    "line": 440,
+    "description": "The Express /register sibling hashes with encrypt() (bcrypt genSalt/hash at lines 144-146), so the two paths behave differently."
+   },
+   {
+    "file": "server/server.js",
+    "line": 569,
+    "description": "Example API disclosure path (owned by another finding): anonymous PATCH /product/:id returns populate('seller buyer') full user documents including password; server/models/users.js has no select:false."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "data_state",
+    "description": "The account was created through Next /api/auth/register (the primary signup UI) or had its password reset through Next /api/auth/password-reset."
+   },
+   {
+    "kind": "environmental_dependency",
+    "description": "Disclosure of the stored value requires read access to the users collection (database or backup), or an API path that returns full user documents. The PATCH /product/:id populate path only applies if Express and Next share the database: Express hard-codes its URI at server/server.js:82, while Next uses MONGODB_URI. The architecture summary states that they share it."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Local sandboxed harness that calls the real Next route handlers with dummy principals and then inspects the stored User document.",
+   "payloads": [
+    "POST /api/auth/register {\"first\":\"Dummy\",\"last\":\"Verifier\",\"username\":\"vauth2dummy\",\"email\":\"not-mine.vauth2@stonybrook.edu\",\"password\":\"VA2-dummy-Reg#1\",\"captcha\":<solved PoW>}",
+    "POST /api/auth/password-reset {\"email\":\"reset.vauth2@example.edu\",\"captcha\":<solved PoW>} then PATCH /api/auth/password-reset {\"email\":\"reset.vauth2@example.edu\",\"token\":<token>,\"newPassword\":\"VA2-dummy-New#2\"}"
+   ],
+   "instructions": [
+    "Run: run-sandboxed.sh v-auth2 node --import tools/harness/register.mjs next-auth.mjs. The script solves a PoW challenge through src/lib/security.js issueCaptchaChallenge and calls the route modules' POST/PATCH directly.",
+    "After registering, load the stored User by the returned userId and compare its password field to the submitted value; then call Next login with the correct password.",
+    "For reset, seed a dummy user whose password is in bcrypt format, request a reset (NODE_ENV=test echoes the token), confirm the reset with newPassword, and read the stored password field."
+   ],
+   "observed_result": "agents/v-auth2/artifacts/check-next-auth.txt. Register returned 201, and the stored password equals the submitted plaintext (no $2 prefix). Next login with the correct password returned 401 (validPassword:false). The reset confirm returned 200, and the stored password equals newPassword with no $2 prefix, replacing the prior bcrypt-format value. agents/v-auth2/artifacts/check-populate-password.txt: anonymous PATCH /product/:id with an empty body returned the seller's stored password field (shared-DB assumption). Fidelity: the harness fakes mongoose (no schema validation or casting, simplified populate) and bcrypt (compare is false for non-$2 values, as real bcrypt is for non-hash strings). The plaintext-storage result does not depend on these fakes, because source contains no hashing on either Next path."
+  },
+  "remediation": {
+   "strategy": "Hash in the model so every writer is covered: add a pre('save') hook that bcrypt-hashes password whenever it is modified and is not already a bcrypt hash, or hash in both Next routes before save. Force a reset for existing accounts whose stored value does not start with $2. Separately, stop returning password fields from populate (select:false on the schema).",
+   "code_changes": [
+    {
+     "file_name": "src/models/User.js",
+     "fixed_code": "UserSchema.pre('save', async function () {\n  if (!this.isModified('password')) return;\n  if (/^\\$2[aby]\\$\\d{2}\\$/.test(this.password)) return;\n  this.password = await bcrypt.hash(this.password, 10);\n});"
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "Happens on every signup through the primary Next UI and on every Next password reset, with no preconditions."
+   },
+   "impact": {
+    "score": "medium",
+    "reason": "Reusable plaintext credentials sit at rest, so a database or backup read, or the separately owned populate leak, exposes passwords users may reuse elsewhere. Exposure still needs one of those reads, and the affected accounts cannot log in to this app."
+   },
+   "overall_severity": "medium"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "Neither Next path contains any hashing code, and I observed plaintext storage myself on both register and reset. The result does not depend on harness fidelity limits."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:auth:verified-student-badge-without-email-proof",
+  "title": "Verified-student badge granted for any claimed @stonybrook.edu email without proof of mailbox ownership",
+  "description": "Both registration paths (Next /api/auth/register and Express POST /register) set isVerifiedStudent=true from the email suffix alone. Neither sends a confirmation link or code. A registrant can claim another student's @stonybrook.edu address, or any *.stonybrook.edu subdomain address, and receive the 'SBU Verified' badge, which the profile and reputation badges show as 'Verified Stony Brook student'. Because emails are unique and the Next route rejects an existing email, the genuine mailbox owner can then no longer register with that address.",
+  "root_cause": "Student verification is derived from a user-supplied string (isSbuEmail suffix check) rather than from demonstrated control of the mailbox.",
+  "intended_behavior": "isVerifiedStudent becomes true only after the user redeems a single-use, expiring token sent to the claimed address; an unconfirmed registration does not permanently reserve the address.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "src/app/api/auth/register/route.js",
+    "line": 13,
+    "scope": "POST /api/auth/register",
+    "description": "Anonymous registration handler."
+   },
+   {
+    "kind": "propagation",
+    "file": "src/app/api/auth/register/route.js",
+    "line": 29,
+    "scope": "POST /api/auth/register",
+    "description": "The email is taken from the request body."
+   },
+   {
+    "kind": "propagation",
+    "file": "src/app/api/auth/register/route.js",
+    "line": 10,
+    "scope": "isSbuEmail",
+    "description": "Suffix check only (@stonybrook.edu or .stonybrook.edu)."
+   },
+   {
+    "kind": "sink",
+    "file": "src/app/api/auth/register/route.js",
+    "line": 55,
+    "scope": "POST /api/auth/register",
+    "description": "isVerifiedStudent: isSbuEmail(email) is stored at creation with no confirmation step."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 452,
+    "description": "The Express /register sibling stores isVerifiedStudent from the same suffix check (isSbuEmail at line 431, applied at line 439)."
+   },
+   {
+    "file": "src/components/Profile.js",
+    "line": 504,
+    "description": "The 'SBU Verified' chip is rendered to profile viewers when isVerifiedStudent is true."
+   },
+   {
+    "file": "src/lib/reputation.js",
+    "line": 4,
+    "description": "The reputation badge 'Verified Stony Brook student' is derived from the same flag."
+   },
+   {
+    "file": "src/app/api/auth/register/route.js",
+    "line": 39,
+    "description": "An existing email or username is rejected with 400, so a squatted address blocks the real owner; src/models/User.js:11 also marks email unique."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "Unauthenticated registrant; Next requires solving a PoW CAPTCHA, while Express /register requires nothing."
+   },
+   {
+    "kind": "data_state",
+    "description": "For the squatting effect, the target address is not yet registered."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "A registrant who does not control the claimed Stony Brook mailbox.",
+   "payloads": [
+    "POST /api/auth/register {\"first\":\"Dummy\",\"last\":\"Verifier\",\"username\":\"vauth2dummy\",\"email\":\"not-mine.vauth2@stonybrook.edu\",\"password\":\"VA2-dummy-Reg#1\",\"captcha\":<solved PoW>}",
+    "POST /register {\"first\":\"Bot\",\"last\":\"N0\",\"username\":\"va2bot0\",\"email\":\"va2bot0@stonybrook.edu\",\"password\":\"va2-dummy-0\",\"img\":\"\"}"
+   ],
+   "instructions": [
+    "Run run-sandboxed.sh v-auth2 node --import tools/harness/register.mjs next-auth.mjs: register the dummy address through the Next route, read the response and the stored isVerifiedStudent, then register again with the same email under a different username.",
+    "Run run-sandboxed.sh v-auth2 node express-reg.cjs: register through Express POST /register and read the response and the stored isVerifiedStudent."
+   ],
+   "observed_result": "agents/v-auth2/artifacts/check-next-auth.txt: the Next register response had isVerifiedStudent true, the stored isVerifiedStudent was true, and no confirmation step exists. A second registration of the same email under another username returned 400 'Email or username already exists'. agents/v-auth2/artifacts/check-express-register.txt: the Express response and stored document both had isVerifiedStudent true. Fidelity: the fake mongoose does not enforce unique indexes; the observed 400 comes from the route's own findOne check, so it is independent of that limit."
+  },
+  "remediation": {
+   "strategy": "Create users with isVerifiedStudent=false on both routes. Email a single-use, hashed, expiring token to the claimed address and set the flag only on redemption. Expire unconfirmed registrations so they do not hold the address indefinitely. Also exclude isVerifiedStudent from user-writable update paths."
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "One registration request with any Stony Brook-suffixed address; the Express path needs no CAPTCHA."
+   },
+   "impact": {
+    "score": "medium",
+    "reason": "Fully defeats the only student-verification signal buyers and sellers see, which enables impersonation and trust deception in trades. It also lets an attacker deny a specific student registration with their own address. Account data is not compromised."
+   },
+   "overall_severity": "medium"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "Source has no confirmation path anywhere (isVerifiedStudent is written only at registration), and I reproduced the result on both routes."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:express:categories-create-no-admin-check",
+  "title": "POST /categories lets any caller create global product categories",
+  "description": "POST /categories has no authentication or admin check, and the UI never calls it. Any caller can add arbitrary site-wide categories. GET /categories serves them to every user, and they appear in every seller's sell form and in the profile filters. The duplicate shopredlive:express:anonymous-category-creation is merged into this record.",
+  "root_cause": "The Express API has no caller authentication, and creating global taxonomy, an operator or admin action, has no authorization (server.js:759-768).",
+  "intended_behavior": "Only admins may create categories.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 759,
+    "scope": "POST /categories",
+    "description": "Unauthenticated route. name comes from the body (761)."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 763,
+    "scope": "POST /categories",
+    "description": "category.save() persists a global category, which GET /categories (750) returns to all users."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 761,
+    "description": "const { name } = req.body; with no actor check."
+   },
+   {
+    "file": "src/components/SellForm.js",
+    "line": 44,
+    "description": "Every seller's form loads categories from GET /categories."
+   },
+   {
+    "file": "src/components/SellForm.js",
+    "line": 289,
+    "description": "Category names are rendered as JSX text (React-escaped) in the category menu shown to all sellers."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None required."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Unauthenticated caller.",
+   "payloads": [
+    "POST /categories {\"name\":\"vmod-injected-category\"}"
+   ],
+   "instructions": [
+    "POST /categories with no identity, then GET /categories."
+   ],
+   "observed_result": "POST returned 200, and GET /categories then returned 'vmod-injected-category'. Bounded local harness check (sandboxed, in-memory Mongoose fake, dummy principals only; artifact agents/v-mod/artifacts/check-mod-reports.txt). The decisive behavior is route-handler logic that does not depend on schema validation or casting: all ids are valid ObjectId strings and all values are within schema enums."
+  },
+  "remediation": {
+   "strategy": "Gate POST /categories with authenticated requireAdmin middleware, or remove the route and seed categories.",
+   "code_changes": [
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "app.post('/categories', requireAuth, requireAdmin, async (req,res)=>{ /* ... */ });"
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "A single request with no authentication."
+   },
+   "impact": {
+    "score": "low",
+    "reason": "Pollutes the shared marketplace taxonomy that all users see (spam or defacement). Names are React-escaped, so there is no script execution and no confidentiality impact."
+   },
+   "overall_severity": "low"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "Confirmed from source and an independent sandboxed reproduction."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:express:conversation-participant-not-enforced",
+  "title": "Express conversation and message routes do not check that the caller is a participant: any client can list, read, post as any sender, create, and mark-read other users' conversations",
+  "description": "GET /conversations/:userId, GET /conversation/:id/messages, POST /conversation/:id/messages, POST /conversations and POST /conversation/:id/read take the acting or target user from the path or body (userId, senderId, participants) and never check that the requester is that user or a participant of the conversation. An unauthenticated client that knows ObjectIds (exposed via /users and /db) can enumerate a victim's conversations and read their private messages. It can also post messages attributed to the victim, which are persisted with the forged sender, forwarded with that senderId to SignalHouse, and announced to the counterpart with a 'New Message' notification. It can inject messages into conversations it is not part of, create conversations between arbitrary users (which also creates a SignalHouse private channel for them), and mark messages read on behalf of another user.",
+  "root_cause": "Shared root cause: the Express API has no caller authentication (only cors(), express.json() and static middleware at server.js:69-71; no session or token). For this boundary, the messaging handlers take identity from req.params.userId, req.body.senderId, req.body.participants and req.body.userId, then query or write by conversation id with no participant membership check (server.js:929-930, 944-957, 973-975, 988-994, 1048-1051). SignalHouseService authenticates to the provider with the server's own bearer key while forwarding the caller-asserted senderId (signalhouse.js:47-55) and participants (signalhouse.js:36-44), so the channel identity is never bound to the claimed principal.",
+  "intended_behavior": "Each messaging route should take the acting user from an authenticated server-side session and require that user to be a participant of the conversation for reads, sends and mark-read. message.sender and readBy should be set to that authenticated user. Creating a conversation should require the authenticated user to be one of the participants, and only the authenticated sender should be forwarded to SignalHouse.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 986,
+    "scope": "POST /conversation/:id/messages",
+    "description": "Unauthenticated route. senderId and body come from req.body and the conversation id from the path. There is no caller authentication or participant check."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 989,
+    "scope": "POST /conversation/:id/messages",
+    "description": "MessageModel is created with sender: senderId and readBy: [senderId] exactly as the client asserted, then saved at line 995."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 1002,
+    "scope": "POST /conversation/:id/messages",
+    "description": "signalHouse.sendMessage(channelId, senderId, body) forwards the caller-asserted senderId to the provider."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/services/signalhouse.js",
+    "line": 51,
+    "scope": "SignalHouseService.sendMessage",
+    "description": "The outbound request body carries the caller-asserted senderId under the server's own Bearer API key (request() at lines 10-22)."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 1009,
+    "scope": "POST /conversation/:id/messages",
+    "description": "A 'New Message' notification is created for the other participant with the forged message body. The forged message stays persisted in the victims' conversation."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 927,
+    "description": "GET /conversations/:userId returns all conversations whose participants include the path userId, with participants and product populated. There is no caller check."
+   },
+   {
+    "file": "server/server.js",
+    "line": 970,
+    "description": "GET /conversation/:id/messages returns up to `limit` messages for any conversation id. There is no participant check."
+   },
+   {
+    "file": "server/server.js",
+    "line": 942,
+    "description": "POST /conversations accepts an arbitrary participants array from the body, persists the conversation and calls signalHouse.createChannel(channelId, participants) at line 957 without requiring the requester to be a participant."
+   },
+   {
+    "file": "server/server.js",
+    "line": 1046,
+    "description": "POST /conversation/:id/read adds the body userId to readBy on every message of any conversation."
+   },
+   {
+    "file": "server/server.js",
+    "line": 69,
+    "description": "Only cors(), express.json() and static middleware are registered (lines 69-71). No authentication middleware runs before these routes."
+   },
+   {
+    "file": "server/server.js",
+    "line": 220,
+    "description": "GET /users (and GET /db at line 152) exposes user ObjectIds, so an attacker can obtain the identifiers these routes need."
+   },
+   {
+    "file": "src/components/Messages.js",
+    "line": 104,
+    "description": "The legitimate client sends senderId: user._id taken from localStorage, which confirms the server relies on client-asserted identity."
+   },
+   {
+    "file": "server/services/signalhouse.js",
+    "line": 36,
+    "description": "createChannel forwards caller-supplied participants as private channel membership under the server's API key."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None required. Any HTTP client that can reach the Express API can do this, and CORS allows all origins."
+   },
+   {
+    "kind": "data_state",
+    "description": "The attacker needs the victim's user ObjectId and/or a conversation ObjectId. User ids are public via GET /users and GET /db, and conversation ids via GET /conversations/:userId."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Unauthenticated client M, not a participant, targets dummy users A and B, who share conversation C.",
+   "payloads": [
+    "GET /conversations/<A_id>",
+    "GET /conversation/<C_id>/messages",
+    "POST /conversation/<C_id>/messages {\"senderId\":\"<A_id>\",\"body\":\"V-FORGED as A by M\"}",
+    "POST /conversation/<C_id>/messages {\"senderId\":\"<M_id>\",\"body\":\"V-INJECT by M\"}",
+    "POST /conversations {\"participants\":[\"<A_id>\",\"<B_id>\"],\"productId\":\"<P2_id>\"}",
+    "POST /conversation/<C_id>/read {\"userId\":\"<B_id>\"}"
+   ],
+   "instructions": [
+    "Inside the sandbox (tools/run-sandboxed.sh v-msg node v.cjs), load the real server/server.js through the parent stub harness, with globalThis.fetch stubbed to record SignalHouse requests (no network).",
+    "Create dummy users A, B and M, products P and P2 (seller B), conversation C=[A,B] with one message from A.",
+    "Send the payload requests through h.invoke with no headers or credential. Print the status codes, returned data, persisted message sender/readBy, notifications and the recorded outbound SignalHouse request bodies."
+   ],
+   "observed_result": "All requests returned 200 (agents/v-msg/artifacts/check-v-msg.txt). As M: (1) GET /conversations/A listed C with participants [A,B]. (2) GET /conversation/C/messages returned 'V-PRIVATE A->B dummy'. (3) The forged post was stored with sender=A, created a 'New Message' notification to B with the forged text, and produced a SignalHouse request body with senderId=A. (4) M's own message was stored in C even though M is not a participant. (5) POST /conversations created a new [A,B] conversation and a SignalHouse private-channel request with participants [A,B]. (6) Every message in C now has B in readBy. Harness fidelity: in-memory mongoose/express fakes without schema validation or ObjectId casting. The check uses valid dummy ObjectIds and well-formed bodies, and the result depends only on the handlers having no caller binding, so real Mongoose/Express behavior does not change it."
+  },
+  "remediation": {
+   "strategy": "Add authentication middleware that sets req.user from a server-verified session or token. In every messaging route, load the conversation and require its participants to include req.user._id. Ignore body senderId/userId and use req.user._id for sender, readBy and the SignalHouse senderId. On POST /conversations, require req.user._id to be among the participants (with the product seller as the other party), and deduplicate and cap participants.",
+   "code_changes": [
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "async function requireParticipant(req, res) {\n  const conv = await ConversationModel.findById(req.params.id);\n  if (!conv || !conv.participants.some(p => String(p) === String(req.user._id))) { res.status(404).json({ error: 'Not found' }); return null; }\n  return conv;\n}\napp.get('/conversations/me', requireAuth, async (req, res) => { /* find({ participants: req.user._id }) */ });\napp.get('/conversation/:id/messages', requireAuth, async (req, res) => { if (!(await requireParticipant(req, res))) return; /* ... */ });\napp.post('/conversation/:id/messages', requireAuth, async (req, res) => { const conv = await requireParticipant(req, res); if (!conv) return; const senderId = String(req.user._id); /* use senderId only */ });\napp.post('/conversation/:id/read', requireAuth, async (req, res) => { if (!(await requireParticipant(req, res))) return; const userId = req.user._id; /* ... */ });\napp.post('/conversations', requireAuth, async (req, res) => { const participants = [...new Set((req.body.participants || []).map(String))]; if (participants.length !== 2 || !participants.includes(String(req.user._id))) return res.status(403).json({ error: 'Forbidden' }); /* ... */ });\n// Regression: as user M, GET /conversation/<A-B conv>/messages => 404; POST with senderId=A => stored sender is M or 404."
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "No credential is required, the identifiers are publicly enumerable via /users and /db, and the attack is a few trivial HTTP requests."
+   },
+   "impact": {
+    "score": "high",
+    "reason": "Cross-user read of every user's private messages and impersonation of any user in messaging (persisted, notified, and forwarded to SignalHouse), plus unsolicited conversation and channel creation and read-state tampering."
+   },
+   "overall_severity": "high"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "Every cited source line was re-read, with no preventing layer on the path, and an independent sandboxed run of the real handlers reproduced each effect (agents/v-msg/artifacts/check-v-msg.txt). The result does not depend on the harness fidelity limits."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:express:legacy-register-bypasses-captcha-ratelimit",
+  "title": "Legacy Express /register bypasses the CAPTCHA and rate limit enforced on Next registration",
+  "description": "Next /api/auth/register enforces a per-client rate limit (6 per hour) and a proof-of-work CAPTCHA. The legacy Express POST /register, still registered for the CRA client/ app and reachable cross-origin (cors() allows all origins), creates the same User documents with neither control. Those documents are bcrypt-hashed, can log in, and carry the suffix-derived isVerifiedStudent flag. Automated bulk account creation therefore skips the signup anti-automation controls entirely. The Next rate limit is keyed on a spoofable X-Forwarded-For value (a separate finding), so the PoW CAPTCHA is the main control this path skips.",
+  "root_cause": "Registration logic is duplicated in two servers. The anti-automation controls were added only to the Next copy, and the legacy Express route stayed registered even though Express already imports checkRateLimit (server/server.js:16) and uses it for /users/verify-login.",
+  "intended_behavior": "Every account-creation path enforces the same CAPTCHA and rate limit, or the legacy route is removed.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 436,
+    "scope": "POST /register",
+    "description": "Anonymous Express route; app.use(cors()) at server/server.js:69 allows all origins."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 438,
+    "scope": "POST /register",
+    "description": "Body fields are taken directly; there is no CAPTCHA or rate-limit check anywhere in the handler."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 463,
+    "scope": "POST /register",
+    "description": "user.save() creates a new loginable account for each request."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "src/app/api/auth/register/route.js",
+    "line": 14,
+    "description": "The Next sibling applies checkRateLimit 'auth-register' (max 6 per hour)."
+   },
+   {
+    "file": "src/app/api/auth/register/route.js",
+    "line": 21,
+    "description": "The Next sibling requires verifyCaptchaChallenge with purpose 'register'."
+   },
+   {
+    "file": "server/server.js",
+    "line": 283,
+    "description": "Express applies checkRateLimit on /users/verify-login, so the control is available in Express but omitted on /register."
+   },
+   {
+    "file": "client/src/components/register.js",
+    "line": 43,
+    "description": "The legacy CRA client still posts to Express /register."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "Unauthenticated."
+   },
+   {
+    "kind": "network_routing",
+    "description": "The Express server is reachable by clients; the architecture describes it as a public Railway URL that the browser calls directly."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Anonymous client calling the Express route repeatedly from one IP and User-Agent.",
+   "payloads": [
+    "POST /register {\"first\":\"Bot\",\"last\":\"N<i>\",\"username\":\"va2bot<i>\",\"email\":\"va2bot<i>@stonybrook.edu\",\"password\":\"va2-dummy-<i>\",\"img\":\"\"} sent 12 times with headers x-forwarded-for: 10.0.0.9, user-agent: v-auth2-bot"
+   ],
+   "instructions": [
+    "Run run-sandboxed.sh v-auth2 node express-reg.cjs. The script loads the real server/server.js through tools/harness/load-server.cjs and invokes POST /register 12 times with the same headers and no captcha field."
+   ],
+   "observed_result": "agents/v-auth2/artifacts/check-express-register.txt: all 12 of 12 registrations succeeded (first: 200 {success:true,isVerifiedStudent:true}). The stored password was bcrypt-format, so the accounts can log in. Fidelity: no Mongo validation and middleware are no-ops in the harness, but the route contains no rate-limit or CAPTCHA code, so the result does not depend on those limits."
+  },
+  "remediation": {
+   "strategy": "Remove the legacy Express /register route (the Next signup is the supported path) together with the client/ CRA caller. Otherwise, apply the same checkRateLimit and a server-side PoW CAPTCHA verification from server/services/security.js before creating the user, keyed on a trusted client address rather than a raw X-Forwarded-For value. Express keeps its own in-memory challenge store, so it must also expose an endpoint that issues challenges with issueCaptchaChallenge('register'), and verifyCaptchaChallenge/issueCaptchaChallenge must be added to the require('./services/security') destructuring.",
+   "code_changes": [
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "const {\n    checkRateLimit,\n    issueCaptchaChallenge,\n    verifyCaptchaChallenge,\n    // ... existing imports ...\n} = require('./services/security');\n\napp.get('/captcha/register', (req, res) => {\n    res.json(issueCaptchaChallenge('register'));\n});\n\napp.post('/register', async (req, res) => {\n    try {\n        const rate = checkRateLimit({ req, name: 'backend-register', windowMs: 60 * 60 * 1000, max: 6 });\n        if (!rate.allowed) return res.status(429).json({ error: 'Too many registration attempts. Try again later.' });\n        const captchaCheck = verifyCaptchaChallenge({ ...((req.body && req.body.captcha) || {}), purpose: 'register' });\n        if (!captchaCheck.valid) return res.status(400).json({ error: 'CAPTCHA verification failed' });\n        // ... existing registration logic ...\n    } catch (error) {\n        res.status(500).json({ error: 'Registration failed' });\n    }\n});"
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "One unauthenticated request per account, with no preconditions."
+   },
+   "impact": {
+    "score": "low",
+    "reason": "Defeats the signup anti-automation controls, enabling bulk spam or sock-puppet accounts (with the student badge). No data is directly compromised."
+   },
+   "overall_severity": "low"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "The missing controls are visible in source, and I reproduced the result locally."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:express:newproduct-seller-from-body",
+  "title": "POST /newProduct trusts body product.seller, letting anyone create listings attributed to another user",
+  "description": "/newProduct builds the listing with seller: product.seller from the request body and pushes the new id into that user's products array. status, views, buyer and expiresAt are also taken from the body. An anonymous client can publish listings under a victim's name/karma/verified badge or seed fake 'sold' history and view counts.",
+  "root_cause": "Listing ownership identity comes from the request body; Express has no authenticated principal and no check binds seller to the caller. Server-controlled fields (status, views, buyer, expiresAt) are also client-supplied.",
+  "intended_behavior": "seller must be the authenticated caller; status must start as active/draft; views 0; buyer unset; expiresAt server-computed.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 690,
+    "scope": "app.post('/newProduct')",
+    "description": "Unauthenticated; product object from req.body."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 704,
+    "scope": "app.post('/newProduct')",
+    "description": "seller: product.seller copied from body with no caller comparison; status (711), views, buyer, expiresAt (716) also from body."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 722,
+    "scope": "app.post('/newProduct')",
+    "description": "Listing saved and its id pushed into the victim's UserModel.products."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "src/app/api/products/route.js",
+    "line": 28,
+    "description": "Next POST /api/products proxies the body to /newProduct unchanged (second path; no params dependency)."
+   },
+   {
+    "file": "server/server.js",
+    "line": 474,
+    "description": "GET /product/:id populates seller name/email/karma/isVerifiedStudent, so forged listings display the victim's identity."
+   },
+   {
+    "file": "server/server.js",
+    "line": 220,
+    "description": "GET /users exposes user ids, so victim ids are obtainable."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None: any network client that can reach the Express API (public Railway URL per docs)."
+   },
+   {
+    "kind": "data_state",
+    "description": "Attacker knows the victim user id (public via GET /users and listing seller populate)."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Unauthenticated client knowing a victim user id.",
+   "payloads": [
+    "POST /newProduct {\"product\":{\"name\":\"fake\",\"description\":\"x\",\"price\":5,\"seller\":\"<victimUserId>\",\"status\":\"sold\",\"views\":99999}}"
+   ],
+   "instructions": [
+    "Run tools/run-sandboxed.sh v-market node vm.cjs (stub harness loads the real server/server.js).",
+    "Send the payload with a dummy victim's id and read the stored product and victim user. Values used are schema-valid, so harness fidelity limits do not affect the result."
+   ],
+   "observed_result": "200; stored listing seller = victim, status 'sold', views 99999; victim user.products contains the forged listing (agents/v-market/artifacts/check-market-repro.txt)."
+  },
+  "remediation": {
+   "strategy": "Derive seller from the authenticated session (req.user._id); ignore body seller/buyer/views/expiresAt, restrict status to active|draft, and reject suspended/banned users.",
+   "code_changes": [
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "seller: req.user._id, buyer: null, views: 0, status: product.status==='draft'?'draft':'active', expiresAt: computeExpiresAt(),"
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "Unauthenticated single request; victim ids public."
+   },
+   "impact": {
+    "score": "medium",
+    "reason": "Impersonation of another seller and pollution of their profile/reputation; no direct financial transfer shown."
+   },
+   "overall_severity": "medium"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "Direct source trace plus independent sandboxed run of the real handler."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:express:notification-recipient-not-enforced",
+  "title": "Notification routes do not check that the caller is the recipient: any client can read any user's notifications (including MFA codes) and mark them read",
+  "description": "GET /notifications/:userId returns the latest 50 notifications for the path userId, PATCH /notifications/:id/read updates any notification by id, and POST /notifications/read-all marks all notifications read for a body userId. None of them checks that the requester is the recipient. Notifications carry the login MFA code from Express verify-login (server.js:332-338), so this read path discloses authentication codes. It also discloses private message previews (server.js:1013). Read-all and PATCH let an attacker mark a victim's security notifications read, so the unread badge does not alert the victim. This candidate covers the missing recipient enforcement; the account-takeover chain that uses these codes belongs to h-auth.",
+  "root_cause": "Shared root cause: the Express API has no caller authentication. For this boundary, the notification handlers select records by a client-supplied recipient (req.params.userId at server.js:1349, req.body.userId at 1370-1372) or by notification id alone (1361), with no check that the recipient is the authenticated user.",
+  "intended_behavior": "Notification list and read-state routes should use the authenticated user's id as the recipient filter (find({recipient: req.user._id}), updateOne({_id, recipient: req.user._id}), updateMany({recipient: req.user._id})). Authentication secrets should not be stored in a user-readable notification feed at all.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 1347,
+    "scope": "GET /notifications/:userId",
+    "description": "Unauthenticated route. The recipient is taken from the path :userId."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 1349,
+    "scope": "GET /notifications/:userId",
+    "description": "NotificationModel.find({ recipient: req.params.userId }) with limit 50 returns full title, body and data."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 1353,
+    "scope": "GET /notifications/:userId",
+    "description": "res.json(notifications) returns the victim's notifications, including the 'Your verification code is <code>' bodies created at server.js:332-338."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 332,
+    "description": "Express verify-login creates a system notification for the user whose body contains the MFA challenge code, with the challengeId in data."
+   },
+   {
+    "file": "server/server.js",
+    "line": 1359,
+    "description": "PATCH /notifications/:id/read sets readAt on any notification id without a recipient check."
+   },
+   {
+    "file": "server/server.js",
+    "line": 1368,
+    "description": "POST /notifications/read-all marks every unread notification read for the body userId."
+   },
+   {
+    "file": "server/server.js",
+    "line": 1013,
+    "description": "Message notifications carry the first 100 characters of private message bodies, so this route also leaks message content."
+   },
+   {
+    "file": "src/components/NotificationBell.js",
+    "line": 35,
+    "description": "The client puts its own localStorage user._id in the path, so the server trusts client-asserted identity."
+   },
+   {
+    "file": "server/server.js",
+    "line": 69,
+    "description": "No authentication middleware is registered (lines 69-71)."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None required."
+   },
+   {
+    "kind": "data_state",
+    "description": "The attacker needs the victim's user ObjectId, which is public via GET /users and /db. For PATCH, it also needs a notification id, which the GET returns."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Unauthenticated client targeting dummy users A and B.",
+   "payloads": [
+    "GET /notifications/<A_id>",
+    "PATCH /notifications/<N_id>/read",
+    "POST /notifications/read-all {\"userId\":\"<B_id>\"}"
+   ],
+   "instructions": [
+    "Inside the sandbox (tools/run-sandboxed.sh v-msg node v.cjs), load the real server/server.js through the stub harness and seed a dummy 'Login verification code' notification (body 'Your verification code is DUMMY111.') for A.",
+    "Send the payload requests with no headers or credential. Print the returned notifications and the resulting readAt state."
+   ],
+   "observed_result": "GET /notifications/A returned 200 with A's 'Login verification code' notification (body 'Your verification code is DUMMY111.', data.challengeId) and a message-preview notification. PATCH set readAt on A's MFA notification. read-all with userId=B left B with 0 unread notifications (agents/v-msg/artifacts/check-v-notif.txt). In the same run, the setup step for the leakage check finished a real Express MFA login for A using only the code read from GET /notifications/A (agents/v-msg/artifacts/check-v-leak.txt). Harness fidelity: in-memory mongoose/express fakes without schema validation or ObjectId casting. The result depends only on the handlers having no recipient binding, so real Mongoose/Express behavior does not change it."
+  },
+  "remediation": {
+   "strategy": "Require authentication and scope every notification query and update to recipient = req.user._id, dropping the :userId path parameter and the body userId. Deliver MFA codes and reset tokens out-of-band (email or SMS) instead of storing them in the notification feed.",
+   "code_changes": [
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "app.get('/notifications', requireAuth, async (req, res) => { res.json(await NotificationModel.find({ recipient: req.user._id }).sort({ createdAt: -1 }).limit(50).lean()); });\napp.patch('/notifications/:id/read', requireAuth, async (req, res) => { const r = await NotificationModel.updateOne({ _id: req.params.id, recipient: req.user._id }, { readAt: new Date() }); if (!r.matchedCount) return res.status(404).json({ error: 'Not found' }); res.json({ success: true }); });\napp.post('/notifications/read-all', requireAuth, async (req, res) => { await NotificationModel.updateMany({ recipient: req.user._id, readAt: null }, { readAt: new Date() }); res.json({ success: true }); });\n// Regression: as M, GET notifications never returns A's records; PATCH on A's id => 404."
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "No authentication is needed, ids are publicly enumerable, and a single GET is enough."
+   },
+   "impact": {
+    "score": "high",
+    "reason": "Cross-user read of authentication codes (MFA) and private message previews, plus suppression of victims' security alerts. Downstream account takeover belongs to h-auth and is not claimed here."
+   },
+   "overall_severity": "high"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "The cited lines were re-read and the effect was reproduced independently with the real handlers in the sandbox. It does not depend on the harness fidelity limits."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:express:offer-contact-share-actorid-spoofable",
+  "title": "Offer accept/decline and contact-share trust body actorId, allowing seller/buyer impersonation and disclosure of participants' email and phone",
+  "description": "PATCH /offers/:id and POST /orders/:id/contact-share decide who the caller is by comparing body actorId with the stored seller or buyer id, and those ids are public. A caller who passes the seller's id can accept their own offer at any amount (0.01) on any active listing. That creates a pending_payment order at the offer price and sets the listing to 'reserved', which closes it to new offers. The same trick declines other buyers' offers. A caller who passes either participant's id to contact-share marks that party as having consented, copies the party's email and phone into the order's contactExchange, and gets them back in the response.",
+  "root_cause": "Authorization compares a client-supplied value (body actorId) with a public stored participant id instead of an authenticated principal. Express has no authentication at all.",
+  "intended_behavior": "Only the authenticated seller may accept or decline, only the authenticated buyer may withdraw, and only an authenticated participant may share their own contact details. Contact details go only to the other participant.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 1296,
+    "scope": "app.post('/orders/:id/contact-share')",
+    "description": "Unauthenticated route. actorId comes from the body (1298)."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 1311,
+    "scope": "app.post('/orders/:id/contact-share')",
+    "description": "An actorId equal to the public buyer id (or the seller id, at 1316) passes the participant check. That party's email and phone are copied into contactExchange and the share flag is set."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 1341,
+    "scope": "app.post('/orders/:id/contact-share')",
+    "description": "The response returns contactExchange, including that party's email and phone, to the caller."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 1154,
+    "description": "PATCH /offers/:id allows accept or decline when body actorId equals the offer.seller id."
+   },
+   {
+    "file": "server/server.js",
+    "line": 1181,
+    "description": "An accepted offer creates a pending_payment order at offer.amount, and the listing is set to 'reserved' (1191), which closes it to new offers (1092)."
+   },
+   {
+    "file": "server/server.js",
+    "line": 1081,
+    "description": "POST /offers takes buyerId from the body, so offers can be placed as any user."
+   },
+   {
+    "file": "server/server.js",
+    "line": 220,
+    "description": "GET /users returns every user, ids included, without authentication."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None: any network client that can reach the Express API (public Railway URL per docs); no auth middleware is registered (server/server.js:69-71 only cors, json, static)."
+   },
+   {
+    "kind": "data_state",
+    "description": "Attacker knows the target order/offer id; user ids are public via GET /users (server/server.js:220) and order ids for any user via GET /orders/user/:userId (server/server.js:1200)."
+   },
+   {
+    "kind": "system_configuration",
+    "description": "cors() with all origins (server/server.js:69) and no session/token on Express routes."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Unauthenticated client that read the seller and buyer ids from public endpoints.",
+   "payloads": [
+    "POST /offers {\"productId\":\"<id>\",\"buyerId\":\"<attackerId>\",\"amount\":0.01}",
+    "PATCH /offers/<offerId> {\"status\":\"accepted\",\"actorId\":\"<sellerId>\"}",
+    "POST /orders/<orderId>/contact-share {\"actorId\":\"<buyerId>\"}"
+   ],
+   "instructions": [
+    "Run tools/run-sandboxed.sh v-order node vo.cjs offer (agents/v-order/scratch/vo.cjs) with the parent stub harness and dummy users.",
+    "The script creates an offer as the attacker and tries to accept it with the attacker's own id (control) and then with the seller's id. It then tries contact-share on a seller/buyer order with the attacker's own id (control) and then with the buyer's id. Harness limits: no schema validation or casting. All values used are schema-valid, and the authorization decision is a plain string comparison that does not depend on those limits."
+   ],
+   "observed_result": "Accept with the attacker's own id returned 403 (control). Accept with the spoofed seller id returned 200: one order at price 0.01, status pending_payment, buyer = attacker, listing 'reserved'. A later offer from another buyer got 400 'Offers are closed for this listing'. contact-share with the attacker's id returned 403 (control). With the spoofed buyer id it returned 200 with {buyerShared:true, buyerEmail:'vbuyer@example.test', buyerPhone:'555-0102'} (agents/v-order/artifacts/check-offer.txt)."
+  },
+  "remediation": {
+   "strategy": "In PATCH /offers/:id, POST /offers (buyerId) and POST /orders/:id/contact-share, replace body actorId and buyerId with the authenticated principal. Return contact details only to the other authenticated participant.",
+   "code_changes": [
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "const actorId = String(req.user._id); // from auth middleware, never req.body"
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "Participant ids are public and no credentials are needed."
+   },
+   "impact": {
+    "score": "medium",
+    "reason": "Any participant's email and phone can be disclosed to an arbitrary caller (one order at a time), and any active listing can be reserved and blocked through a forged acceptance. Payment uses the product price, so no underpayment is shown."
+   },
+   "overall_severity": "medium"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "The real handlers were reproduced in the sandbox, with negative controls (own id -> 403) confirming the spoofed id is what passes the check."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:express:order-patch-no-participant-or-transition-check",
+  "title": "PATCH /orders/:id lets any unauthenticated caller set any order status and returns both parties' email and phone",
+  "description": "PATCH /orders/:id never checks that the caller is the order's buyer or seller. actorId is read only to pick who gets a notification. The handler sets order.status = req.body.status without any transition rules. A third party can move pending_payment straight to completed, which marks the listing 'sold' with the buyer set and lets anyone post a review on a completed order. They can move a completed order to refunded or disputed, or back to pending_payment, and can overwrite meetup details. Setting disputed or refunded writes stripe.payoutsHeldUntil (14 days) and payoutsHeldReason on the seller and sends the seller a 'payouts on hold' notification. Nothing in the source reads that hold field, and this route populates the seller without the stripe sub-document, so the Stripe API pause branch is never reached from here. The JSON response is the order with buyer and seller populated with email and phone (server/server.js:1224-1225, 1290), so any caller also gets both parties' contact PII.",
+  "root_cause": "There is no authentication on Express routes. The order handler also has no participant authorization check, no state-machine guard (allowed transitions per role, payment confirmation before completion), and its response returns participant email and phone.",
+  "intended_behavior": "Only an authenticated order participant may change an order, and only through role-appropriate transitions. Completed needs verified payment or buyer confirmation. Refunded happens only through the webhook or an admin. Terminal states cannot change. Contact PII must not go to non-participants.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 1216,
+    "scope": "app.patch('/orders/:id')",
+    "description": "Unauthenticated route. updateData = req.body. actorId is optional and is only deleted from the body."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 1241,
+    "scope": "app.patch('/orders/:id')",
+    "description": "order.status = updateData.status with no check of previousStatus, caller role or payment state, then saved at 1244."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 1273,
+    "scope": "app.patch('/orders/:id')",
+    "description": "If completed, the product is updated to status 'sold' with buyer set."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 1280,
+    "scope": "app.patch('/orders/:id')",
+    "description": "If disputed or refunded, pauseSellerPayouts writes stripe.payoutsHeldUntil/payoutsHeldReason on the seller (server/services/stripe.js:90-95) and the seller gets a hold notification."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 1290,
+    "scope": "app.patch('/orders/:id')",
+    "description": "res.json(order) returns the tampered order, with buyer and seller populated including email and phone (1224-1225), to the caller."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/models/order.js",
+    "line": 11,
+    "description": "Status enum allows completed, disputed, refunded and pending_payment. The model has no transition guard."
+   },
+   {
+    "file": "server/server.js",
+    "line": 1403,
+    "description": "POST /reviews only requires order.status === 'completed' when orderId is given, and this flaw lets anyone set that status."
+   },
+   {
+    "file": "server/services/stripe.js",
+    "line": 97,
+    "description": "The Stripe payout pause runs only if seller.stripe.accountId exists. The order route populates the seller with 'name actualName profilePic email phone' only, so it is not reached from this path. payoutsHeldUntil is never read anywhere in server/, src/ or client/."
+   },
+   {
+    "file": "server/server.js",
+    "line": 1200,
+    "description": "GET /orders/user/:userId lists any user's orders (with ids) without authentication."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None: any network client that can reach the Express API (public Railway URL per docs); no auth middleware is registered (server/server.js:69-71 only cors, json, static)."
+   },
+   {
+    "kind": "data_state",
+    "description": "Attacker knows the target order/offer id; user ids are public via GET /users (server/server.js:220) and order ids for any user via GET /orders/user/:userId (server/server.js:1200)."
+   },
+   {
+    "kind": "system_configuration",
+    "description": "cors() with all origins (server/server.js:69) and no session/token on Express routes."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Unauthenticated non-participant who holds an order id (obtainable from GET /orders/user/:userId).",
+   "payloads": [
+    "PATCH /orders/<orderId> {\"status\":\"completed\",\"actorId\":\"<attackerId>\"}",
+    "PATCH /orders/<orderId> {\"status\":\"refunded\"}",
+    "PATCH /orders/<orderId> {\"status\":\"pending_payment\"}"
+   ],
+   "instructions": [
+    "Run tools/run-sandboxed.sh v-order node vo.cjs order (agents/v-order/scratch/vo.cjs) with the parent stub harness.",
+    "The script seeds a dummy seller, buyer and attacker, a reserved listing and a pending_payment order. It then PATCHes as the non-participant and reads back the order, the product and the seller user. Harness limits: no schema validation or casting, and simplified populate. All values used are valid for the schema, and the populated email/phone in the response match the field selection in the source (1224-1225)."
+   ],
+   "observed_result": "PATCH as a non-participant returned 200. The order went from pending_payment to completed, and the product became 'sold' with buyer set to the victim buyer. The response included the buyer's email and the seller's phone. completed -> refunded with no actorId returned 200 and wrote the seller hold fields (reason refund_requested). refunded -> pending_payment returned 200 (agents/v-order/artifacts/check-order.txt)."
+  },
+  "remediation": {
+   "strategy": "Authenticate Express requests and require req.user to be order.buyer or order.seller. Enforce an explicit per-role transition map and keep completed and refunded for verified payment, webhook or admin flows. Never assign status straight from the body. Leave email and phone out of the response populate.",
+   "code_changes": [
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "const T={pending_meetup:{buyer:['completed','disputed','cancelled'],seller:['cancelled']},shipped:{buyer:['delivered','disputed']},delivered:{buyer:['completed','disputed']}};\nconst role=String(order.buyer._id)===String(req.user._id)?'buyer':String(order.seller._id)===String(req.user._id)?'seller':null;\nif(!role) return res.status(403).json({error:'Forbidden'});\nif(updateData.status && !(T[order.status]?.[role]||[]).includes(updateData.status)) return res.status(409).json({error:'Invalid transition'});\n// populate buyer/seller with 'name actualName profilePic' only"
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "One unauthenticated request. Order ids for any user come from GET /orders/user/:userId."
+   },
+   "impact": {
+    "score": "high",
+    "reason": "Unauthenticated cross-user write of any order's state: fake completions mark listings sold and unlock reviews, completed orders can be reverted or refunded, and false payout-hold notifications and DB flags are written. Every call also discloses both participants' email and phone. The claimed real payout freeze is not established: the hold field is never enforced and the Stripe pause is unreachable from this route."
+   },
+   "overall_severity": "high"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "The real handler was reproduced in the sandboxed harness and the source trace is complete. The payout-freeze claim was corrected from source (no reader of payoutsHeldUntil; the populate excludes stripe)."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:express:product-owner-not-enforced",
+  "title": "Any caller can edit, delete, renew, or un-remove any listing (no seller ownership check on /product/:id mutations)",
+  "description": "PATCH /product/:id, DELETE /product/:id, POST /product/:id/renew and POST /product/:id/bump look a product up by path id and mutate it without any caller identity or comparison to product.seller. PATCH applies `$set: req.body` after deleting only seller/buyer/views, so an anonymous client can rewrite name/price/description/images, restore a listing an admin removed (status 'active', moderation {status:'clean'}), and set bumpedAt/expiresAt arbitrarily (bypassing the bump cooldown and expiry). renew reactivates any non-sold/non-removed listing, including 'reserved' ones with a pending order. DELETE removes any listing. (The Next proxy src/app/api/products/[id]/route.js reads params.id synchronously, which is undefined under Next 16, so it is not a working second path; the Express API is the reachable surface.)",
+  "root_cause": "Express routes have no authentication middleware (only cors(), express.json(), static) and the product mutation handlers perform no product.seller == caller check; PATCH additionally mass-assigns req.body (including status, moderation, price, bumpedAt, expiresAt) into the document.",
+  "intended_behavior": "Only the authenticated seller of a listing (or an admin via a verified role for moderation fields) may modify, renew, bump or delete it; moderation.* and moderation-driven status 'removed' must be writable only by the admin moderation flow (/reports/:id/action remove_listing/restore_listing).",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 545,
+    "scope": "app.patch('/product/:id')",
+    "description": "Unauthenticated PATCH; productId from path, updateData = req.body."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 555,
+    "scope": "app.patch('/product/:id')",
+    "description": "Only seller, buyer, views are deleted from the body; status, moderation, price, name, bumpedAt, expiresAt remain. No owner comparison anywhere in the handler."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 567,
+    "scope": "app.patch('/product/:id')",
+    "description": "ProductModel.findByIdAndUpdate(productId, {$set: updateData}) writes attacker-chosen fields into another user's listing."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 69,
+    "description": "Only global middleware is cors(), express.json() and static uploads; no authentication layer precedes the product routes."
+   },
+   {
+    "file": "server/server.js",
+    "line": 667,
+    "description": "DELETE /product/:id calls findByIdAndDelete(productId) (line 671) with no ownership check."
+   },
+   {
+    "file": "server/server.js",
+    "line": 612,
+    "description": "POST /product/:id/renew sets status 'active' and a new expiry for any listing not 'sold'/'removed' with no ownership check (reactivates 'reserved' listings)."
+   },
+   {
+    "file": "server/server.js",
+    "line": 641,
+    "description": "POST /product/:id/bump has no ownership check; its cooldown is moot because PATCH can set bumpedAt directly."
+   },
+   {
+    "file": "server/server.js",
+    "line": 1579,
+    "description": "Admin remove_listing sets status 'removed' and moderation.status 'removed'; both are overwritable through the anonymous PATCH."
+   },
+   {
+    "file": "server/models/products.js",
+    "line": 24,
+    "description": "moderation.status enum includes 'clean' and 'removed', so the restoring PATCH passes runValidators."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None: any network client that can reach the Express API (public Railway URL per docs)."
+   },
+   {
+    "kind": "data_state",
+    "description": "Attacker knows the target listing id; listing ids are public via listing/search endpoints."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Unauthenticated client holding a victim listing id.",
+   "payloads": [
+    "PATCH /product/<victimListingId> {\"status\":\"active\",\"moderation\":{\"status\":\"clean\"},\"price\":1,\"name\":\"pwned\"}",
+    "PATCH /product/<victimListingId> {\"bumpedAt\":\"2099-01-01T00:00:00Z\",\"expiresAt\":\"2099-01-01T00:00:00Z\"}",
+    "POST /product/<reservedListingId>/renew",
+    "DELETE /product/<victimListingId>"
+   ],
+   "instructions": [
+    "Run tools/run-sandboxed.sh v-market node vm.cjs (stub harness loads the real server/server.js).",
+    "Seed a dummy victim user and a listing with status 'removed' and moderation.status 'removed', plus a 'reserved' listing.",
+    "Invoke PATCH, renew and DELETE with no identity in the request and read the stored products. Harness limits (no Mongoose validation/casting, fake store) do not affect the result because every value used is schema-valid."
+   ],
+   "observed_result": "Anonymous PATCH -> 200; stored listing status 'active', moderation {status:'clean'}, price 1, name 'pwned', seller unchanged (victim). PATCH bumpedAt/expiresAt 2099 -> 200 and stored. renew of a 'reserved' listing -> 200, status 'active'. DELETE -> 200 and product no longer exists (agents/v-market/artifacts/check-market-repro.txt)."
+  },
+  "remediation": {
+   "strategy": "Add server-side authentication (session/JWT) middleware and, in every /product/:id mutation, load the product and reject unless product.seller equals the authenticated user id (admins via a verified role). Replace `$set: req.body` with an allowlist of seller-editable fields; never accept moderation, bumpedAt, expiresAt, or status 'removed'/'sold' from sellers; refuse changes to a listing whose moderation.status is 'removed'; renew only 'expired'/'active' listings.",
+   "code_changes": [
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "const SELLER_EDITABLE=['name','description','price','images','category','condition','tags','location','negotiable','allowsMeetup','allowsShipping'];\napp.patch('/product/:id', requireAuth, async (req,res)=>{\n  const p = await ProductModel.findById(req.params.id);\n  if(!p) return res.status(404).json({error:'Product not found'});\n  if(String(p.seller)!==String(req.user._id)) return res.status(403).json({error:'Forbidden'});\n  if(p.moderation?.status==='removed') return res.status(409).json({error:'Listing removed by moderation'});\n  const update={}; for(const k of SELLER_EDITABLE) if(k in req.body) update[k]=req.body[k];\n  if(['active','draft'].includes(req.body.status) && ['active','draft','expired'].includes(p.status)) update.status=req.body.status;\n  const updated = await ProductModel.findByIdAndUpdate(p._id,{$set:update},{new:true,runValidators:true});\n  res.json(updated);\n});"
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "No credentials needed; listing ids are public; a single request."
+   },
+   "impact": {
+    "score": "high",
+    "reason": "Cross-user write/delete on every listing: defacement, price manipulation, deletion, and reversal of admin moderation removals."
+   },
+   "overall_severity": "high"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "Complete source trace and independent sandboxed run of the real handlers; values used are schema-valid so harness fidelity limits do not affect the result."
+  }
+ },
+ {
+  "verdict": "needs_validation",
+  "fingerprint": "shopredlive:express:product-search-unescaped-regex",
+  "title": "Unescaped user regex in product search and stored saved searches runs in MongoDB without a length or time bound",
+  "description": "buildProductSearchQuery puts raw q into $regex on name and description and into new RegExp(q,'i') inside $in on tags, and puts raw campus into $regex. GET /products/search accepts these from any caller. Any caller can also store a pattern as a saved search on any user (no auth) and replay it via POST .../run. Product name and description (up to 2000 chars) are also attacker-writable without auth, so the attacker controls both pattern and subject across many documents. No maxTimeMS or pattern length cap is set. Node only compiles the RegExp, and matching happens in mongod (PCRE2 since MongoDB 6.1). Whether a backtracking pattern produces meaningful per-document CPU, or is cut off by a PCRE2 match limit, is not source-visible.",
+  "claimed_root_cause": "Search text is used as a regular expression instead of being escaped (server.js:117-119, 126), with no length cap and no query time bound (no maxTimeMS at 1691-1699 or 903-906).",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 1679,
+    "scope": "GET /products/search",
+    "description": "req.query (q, campus) is passed whole to buildProductSearchQuery at 1684."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 117,
+    "scope": "buildProductSearchQuery",
+    "description": "Raw q goes into $regex on name (117) and description (118) and into new RegExp(q,'i') in $in on tags (119). Raw campus goes into $regex at 126."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 877,
+    "scope": "POST /user/:id/saved-searches/:searchId/run",
+    "description": "The stored savedSearch.query (settable by any caller via POST /user/:id/saved-searches at 824/836) is replayed through buildProductSearchQuery at 898."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 1691,
+    "scope": "GET /products/search",
+    "description": "ProductModel.find(query) and countDocuments(query) run in parallel in mongod with no maxTimeMS."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 119,
+    "description": "new RegExp(q,'i') is only compiled in Node (q='(' gives a 500). It is serialized as a BSON regex and matched in mongod."
+   },
+   {
+    "file": "server/models/products.js",
+    "line": 9,
+    "description": "Description maxLength 2000 bounds subject length per document. Name (100) is also attacker-writable."
+   },
+   {
+    "file": "server/models/users.js",
+    "line": 72,
+    "description": "savedSearches.query has no maxlength."
+   }
+  ],
+  "blockers": [
+   "MongoDB matches with PCRE2 (6.1+, per the MongoDB manual). Whether mongod applies a PCRE2 match or backtracking limit, and the per-document CPU for nested-quantifier patterns against 2000-character attacker-written subjects, cannot be observed from source, and running mongod is prohibited here.",
+   "The deployed Atlas tier, server version, any operation timeouts, and the active product count (which multiplies per-document cost) are outside the repository."
+  ],
+  "validation_plan": {
+   "local": "On an owner-run disposable mongod of the deployed major version, insert one product whose description is 'a' repeated N times followed by '!', and time db.products.find({description:{$regex:'(a+)+$',$options:'i'}}).maxTimeMS(2000) for N = 10, 20, 30. Record whether time grows superlinearly or the query errors on a match limit. Stop at the first observable growth.",
+   "deployment": "The owner reports the Atlas MongoDB version, the cluster tier, and whether a default maxTimeMS or query timeout is configured. No load testing."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:express:reports-action-admin-from-body-actorid",
+  "title": "Anyone can run admin moderation actions on POST /reports/:id/action by putting an admin's id in actorId",
+  "description": "The only server-side admin check in the moderation flow looks up isAdmin on the user named by the request body's actorId. Nothing binds actorId to the caller. Admin _ids and their isAdmin flag are returned by the unauthenticated GET /users (and GET /db). Any caller, even with no account, can create a report against any user or listing (POST /reports) and then use an admin's id to suspend that user for any length of time (which blocks login on both the Express and Next login paths), warn them, remove any listing, or restore a removed listing. The audit trail records the impersonated admin's name.",
+  "root_cause": "The Express API has no caller authentication (no session, token or cookie; server.js only registers cors(), express.json() and static middleware at lines 69-71). Admin authorization at server.js:1507-1515 is derived from the client-supplied body field actorId instead of an authenticated principal. Admin identities can be enumerated through public user listings that do not strip isAdmin (server.js:220-224, 168-170).",
+  "intended_behavior": "Only an authenticated admin may change moderation state. The admin identity must come from a server-verified session or token, never from request data. Non-admins must get 403 no matter what ids they submit.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 220,
+    "scope": "GET /users",
+    "description": "Unauthenticated listing returns every user document and excludes only the password, reset-token and MFA-hash fields, so _id and isAdmin are exposed and the attacker learns the admin ids."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 1454,
+    "scope": "POST /reports",
+    "description": "Attacker creates a report naming the victim user or listing as targetUserId/targetProductId. There is no auth and no reporter binding."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 1507,
+    "scope": "POST /reports/:id/action",
+    "description": "actorId, action, note and suspensionDays are read from req.body."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 1512,
+    "scope": "POST /reports/:id/action",
+    "description": "isAdmin is looked up for the body-supplied actorId, so an admin's id passes the 403 check at 1513."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 1560,
+    "scope": "POST /reports/:id/action suspend_user",
+    "description": "UserModel.findByIdAndUpdate sets the target's moderation.status to 'suspended' with an attacker-chosen duration (Math.max(1, suspensionDays), no upper bound). The sibling sinks are warn_user (1536), remove_listing (1584) and restore_listing (1612)."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 1512,
+    "description": "const actor = await UserModel.findById(actorId).select('isAdmin name actualName').lean(): the authority comes from the request body."
+   },
+   {
+    "file": "server/server.js",
+    "line": 223,
+    "description": "The GET /users select excludes only '-password -passwordResetTokenHash -passwordResetExpiresAt -mfa.codeHash', so isAdmin and _id are public. The isAdmin field at server/models/users.js:17 is not select:false."
+   },
+   {
+    "file": "server/server.js",
+    "line": 69,
+    "description": "The only global middleware is cors(), express.json() and express.static (69-71). There is no authentication middleware anywhere in server.js."
+   },
+   {
+    "file": "server/server.js",
+    "line": 312,
+    "description": "Express verify-login rejects suspended accounts, so a forged suspension locks the victim out. The same check is in src/app/api/auth/login/route.js:79."
+   },
+   {
+    "file": "src/components/AdminModeration.js",
+    "line": 94,
+    "description": "The client sends actorId: userId from its localStorage identity. The admin gate is client-only (line 119 user?.isAdmin)."
+   },
+   {
+    "file": "server/server.js",
+    "line": 1645,
+    "description": "The action audit record's createdBy is set from the impersonated actor's name, so the forged action looks like it came from the real admin."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None required. The Express API accepts requests with no credentials, and CORS allows all origins."
+   },
+   {
+    "kind": "data_state",
+    "description": "At least one user with isAdmin=true exists, and the attacker can read its _id from GET /users or GET /db."
+   },
+   {
+    "kind": "network_routing",
+    "description": "The attacker can reach the Express backend. Per the architecture docs, the browser calls it at a public URL."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Unauthenticated network caller with no account, or an ordinary non-admin user.",
+   "payloads": [
+    "GET /users -> pick _id where isAdmin === true",
+    "POST /reports {\"reporterId\":\"<any user id>\",\"targetUserId\":\"<victim id>\",\"targetProductId\":\"<victim listing id>\",\"reason\":\"spoofed\"}",
+    "POST /reports/<reportId>/action {\"actorId\":\"<admin id>\",\"action\":\"suspend_user\",\"suspensionDays\":3650}",
+    "POST /reports/<reportId>/action {\"actorId\":\"<admin id>\",\"action\":\"remove_listing\"}"
+   ],
+   "instructions": [
+    "Seed dummy users: an admin, an attacker, a victim with an active listing, and a bystander.",
+    "Call GET /users with no headers and pick the entry with isAdmin true.",
+    "POST /reports targeting the victim and the listing.",
+    "Control: POST /reports/<id>/action with the attacker's own id as actorId, and expect 403.",
+    "Repeat with the discovered admin id for suspend_user and then remove_listing. Inspect the victim, the listing and report.actions."
+   ],
+   "observed_result": "GET /users returned 200 and exposed the dummy admin's _id with isAdmin true. The control with the attacker's own actorId returned 403 'Admin access required', and the victim's moderation stayed {status:'active'}. With the admin id, suspend_user returned 200 and the victim's moderation became {status:'suspended', suspendedUntil: about 10 years ahead}. remove_listing returned 200, the listing status became 'removed' with removedBy set to the admin id, and both report.actions entries record createdBy 'vadmin'. Bounded local harness check (sandboxed, in-memory Mongoose fake, dummy principals only; artifact agents/v-mod/artifacts/check-mod-reports.txt). The decisive behavior is route-handler logic that does not depend on schema validation or casting: all ids are valid ObjectId strings and all values are within schema enums."
+  },
+  "remediation": {
+   "strategy": "Authenticate Express requests with a server-verified session or JWT and derive the actor from it. Require isAdmin on the authenticated principal through shared middleware applied to every moderation route, and ignore any body actorId. Cap suspensionDays, and strip isAdmin from public user projections.",
+   "code_changes": [
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "function requireAdmin(req,res,next){ if(!req.auth?.userId) return res.status(401).end(); UserModel.findById(req.auth.userId).select('isAdmin').lean().then(u=> u?.isAdmin ? (req.adminId=req.auth.userId, next()) : res.status(403).json({error:'Admin access required'})).catch(next); }\napp.post('/reports/:id/action', requireAuth, requireAdmin, async (req,res)=>{ const actorId = req.adminId; const { action, note, suspensionDays } = req.body || {}; /* ... */ });\n// Regression: a non-admin session posting {actorId:<adminId>} must get 403 and leave the target's moderation unchanged."
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "No credentials are needed. Admin ids are public through GET /users, and the attack is three plain JSON requests."
+   },
+   "impact": {
+    "score": "high",
+    "reason": "Defeats the only admin authorization control. Any account can be suspended (blocking login) for an arbitrary duration and any listing removed or restored, under a real admin's name. It does not disclose credentials or take over accounts."
+   },
+   "overall_severity": "high"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "Every cited line was re-read, and an independent sandboxed reproduction with a negative control matched. Nothing in source adds another layer."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:express:reports-create-spoofed-reporter",
+  "title": "POST /reports trusts body reporterId, so reports can be filed in another user's name",
+  "description": "POST /reports stores reporter = req.body.reporterId without binding it to the caller. An attacker can file reports attributed to any user, who then gets the resolution notifications. Because report creation is open, this also gives an attacker the report object needed to drive the admin action path.",
+  "root_cause": "The Express API has no caller authentication, and the report's reporter identity is taken from the request body (server.js:1456-1458).",
+  "intended_behavior": "The reporter must be the authenticated caller, and body identity fields must be ignored.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 1454,
+    "scope": "POST /reports",
+    "description": "Unauthenticated route."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 1456,
+    "scope": "POST /reports",
+    "description": "reporterId and the target ids are destructured from req.body."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 1464,
+    "scope": "POST /reports",
+    "description": "report.save() persists the spoofed reporter. The resolution notification at 1659-1667 later goes to that user."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 1458,
+    "description": "reporter: reporterId is taken directly from the body."
+   },
+   {
+    "file": "src/components/ProductDetail.js",
+    "line": 220,
+    "description": "The client posts reporterId: user._id from its localStorage identity."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None required."
+   },
+   {
+    "kind": "data_state",
+    "description": "The attacker needs the impersonated user's id, which is public through GET /users."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Unauthenticated caller.",
+   "payloads": [
+    "POST /reports {\"reporterId\":\"<bystander id>\",\"targetUserId\":\"<victim id>\",\"reason\":\"spoofed\"}"
+   ],
+   "instructions": [
+    "Seed dummy users, then POST /reports with no identity, naming the bystander as reporterId. Read the stored report back."
+   ],
+   "observed_result": "The request returned 200, and the stored report.reporter equalled the bystander's id even though the bystander never made the request. Bounded local harness check (sandboxed, in-memory Mongoose fake, dummy principals only; artifact agents/v-mod/artifacts/check-mod-reports.txt). The decisive behavior is route-handler logic that does not depend on schema validation or casting: all ids are valid ObjectId strings and all values are within schema enums."
+  },
+  "remediation": {
+   "strategy": "Set reporter from the authenticated session and ignore body reporterId. Optionally rate-limit report creation per user.",
+   "code_changes": [
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "app.post('/reports', requireAuth, async (req,res)=>{ const { targetUserId, targetProductId, reason, details } = req.body; const report = new ReportModel({ reporter: req.auth.userId, targetUser: targetUserId, targetProduct: targetProductId, reason, details }); /* ... */ });"
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "Trivial, and no authentication is needed."
+   },
+   "impact": {
+    "score": "low",
+    "reason": "Misattributes who wrote a report and sends unwanted notifications to the impersonated user. It does not change the target's state by itself; that needs the separate admin-actorId flaw."
+   },
+   "overall_severity": "low"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "Confirmed from source and an independent sandboxed reproduction."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:express:reports-queue-no-admin-check",
+  "title": "GET /reports and PATCH /reports/:id have no admin check: anyone can read the moderation queue and dismiss reports with a forged moderator name",
+  "description": "GET /reports returns the whole moderation queue to any caller, with reporter and target names and emails and the target's moderation state. PATCH /reports/:id lets any caller set a report's status (open/reviewing/resolved/dismissed) and add moderator notes under any 'moderator' name. Neither route has even the body-actorId check that /reports/:id/action has, so a reported user can dismiss reports against themselves under an admin's name.",
+  "root_cause": "The Express API has no caller authentication. The report triage routes (server.js:1424 and 1471-1503) also lack the admin authorization of the sibling /reports/:id/action route, so the same report state can be changed through a weaker path. The note author comes from the body (1488).",
+  "intended_behavior": "Only authenticated admins may list reports or change report status and notes. Note authorship must come from the authenticated admin.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 1471,
+    "scope": "PATCH /reports/:id",
+    "description": "Unauthenticated route. status, note and moderator are taken from req.body (1473)."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 1476,
+    "scope": "PATCH /reports/:id",
+    "description": "status is checked only against the allowed-status list. There is no actor or role check."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 1488,
+    "scope": "PATCH /reports/:id",
+    "description": "moderatorNotes.createdBy = moderator || 'system', so the attribution is client-controlled."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 1497,
+    "scope": "PATCH /reports/:id",
+    "description": "ReportModel.findByIdAndUpdate persists the status change and the forged note."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 1424,
+    "description": "GET /reports has no auth or admin check. It populates the reporter (name, email), targetUser (name, email, moderation) and targetProduct for all reports."
+   },
+   {
+    "file": "server/server.js",
+    "line": 1512,
+    "description": "The sibling action route does check isAdmin (weakly), so the same resource is reachable through paths with inconsistent checks."
+   },
+   {
+    "file": "src/components/AdminModeration.js",
+    "line": 63,
+    "description": "The UI loads the queue from GET /reports behind only a client-side isAdmin check (line 119)."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None required."
+   },
+   {
+    "kind": "data_state",
+    "description": "The attacker needs the report id, which GET /reports discloses to anyone."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Unauthenticated caller, or a reported user.",
+   "payloads": [
+    "GET /reports?status=all",
+    "PATCH /reports/<reportId> {\"status\":\"dismissed\",\"note\":\"no violation\",\"moderator\":\"vadmin\"}"
+   ],
+   "instructions": [
+    "Seed dummy users. A bystander files a report against the attacker.",
+    "Call GET /reports with no identity.",
+    "PATCH that report with no identity, setting status dismissed and a forged moderator name, then read the report back."
+   ],
+   "observed_result": "GET /reports with no identity returned 200 with the report list. PATCH returned 200, and the report against the attacker became status 'dismissed' with moderatorNotes [{note:'no violation', createdBy:'vadmin'}]. Bounded local harness check (sandboxed, in-memory Mongoose fake, dummy principals only; artifact agents/v-mod/artifacts/check-mod-reports.txt). The decisive behavior is route-handler logic that does not depend on schema validation or casting: all ids are valid ObjectId strings and all values are within schema enums."
+  },
+  "remediation": {
+   "strategy": "Apply the same authenticated requireAdmin middleware to GET /reports and PATCH /reports/:id, or remove PATCH and route all triage through the action endpoint. Set the note author from the authenticated admin.",
+   "code_changes": [
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "app.get('/reports', requireAuth, requireAdmin, async (req,res)=>{ /* ... */ });\napp.patch('/reports/:id', requireAuth, requireAdmin, async (req,res)=>{ const { status, note } = req.body||{}; /* createdBy: req.adminId */ });\n// Regression: an anonymous or non-admin PATCH returns 401/403 and the report status is unchanged."
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "No credentials are needed, and report ids come from the public GET /reports."
+   },
+   "impact": {
+    "score": "medium",
+    "reason": "An unauthorized party can read the moderation queue, including reporter and target emails, and change the triage state. Reports against abusers can be dismissed and hidden from admin triage under forged moderator attribution. It does not directly change user or listing state."
+   },
+   "overall_severity": "medium"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "A short source path and an independent sandboxed reproduction."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:express:review-no-participation-check",
+  "title": "POST /reviews accepts reviews without order participation, enabling unlimited karma farming and karma attacks",
+  "description": "POST /reviews takes reviewerId, revieweeId, orderId and rating from the body. orderId is optional; when absent no check runs; when present only duplicate-per-reviewer and completed status are checked, not that reviewer/reviewee are the order's buyer/seller. Each review adjusts reviewee karma by +10/0/-10, and self-reviews are allowed, so an anonymous client can inflate any account's karma or drive any seller's karma down without limit.",
+  "root_cause": "No binding of reviewer to an authenticated caller and no check that reviewer and reviewee are distinct counterparties of a completed order; the karma side effect is applied per review with no dedupe when orderId is omitted.",
+  "intended_behavior": "Reviews require an authenticated reviewer who participated in a completed order, the reviewee must be the counterparty, one review per party per order, and karma derives only from such reviews.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 1394,
+    "scope": "app.post('/reviews')",
+    "description": "Unauthenticated; reviewerId/revieweeId/orderId/rating from body (1396)."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 1403,
+    "scope": "app.post('/reviews')",
+    "description": "Only status==='completed' is checked when orderId is present; skipped entirely when orderId is omitted or the order is not found; no participant check."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 1416,
+    "scope": "app.post('/reviews')",
+    "description": "UserModel.findByIdAndUpdate(revieweeId, {$inc:{karma: +/-10}})."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/models/review.js",
+    "line": 10,
+    "description": "order is optional; no unique index on (reviewer, order) or (reviewer, reviewee); nothing prevents reviewer == reviewee."
+   },
+   {
+    "file": "server/server.js",
+    "line": 474,
+    "description": "karma is shown with seller info on listings (trust signal)."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None: any network client that can reach the Express API (public Railway URL per docs)."
+   },
+   {
+    "kind": "data_state",
+    "description": "Attacker knows target user ids (public via GET /users)."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Unauthenticated client.",
+   "payloads": [
+    "POST /reviews {\"reviewerId\":\"<a>\",\"revieweeId\":\"<a>\",\"rating\":5} (repeated)",
+    "POST /reviews {\"reviewerId\":\"<a>\",\"revieweeId\":\"<victimSeller>\",\"rating\":1} (repeated)",
+    "POST /reviews {\"reviewerId\":\"<a>\",\"revieweeId\":\"<victimSeller>\",\"orderId\":\"<completedOrderBetweenOthers>\",\"rating\":5}"
+   ],
+   "instructions": [
+    "Run tools/run-sandboxed.sh v-market node vm.cjs (stub harness loads the real server/server.js).",
+    "Post one review on a completed order between two other dummy users, five self-reviews and three 1-star reviews without orderId. Ratings 1 and 5 are schema-valid, so harness fidelity limits do not affect the result."
+   ],
+   "observed_result": "Non-participant review on completed order -> 200 (victim karma +10); attacker karma 0 -> 50 after 5 self-reviews; victim karma -> -20 after +10 and 3 x -10 (agents/v-market/artifacts/check-market-repro.txt)."
+  },
+  "remediation": {
+   "strategy": "Require authentication and a completed orderId; reviewer = req.user; require reviewer in {order.buyer, order.seller} and reviewee = counterparty; unique index (reviewer, order); validate rating integer 1-5 before computing karma.",
+   "code_changes": [
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "if(!orderId) return res.status(400).json({error:'orderId required'});\nconst order=await OrderModel.findById(orderId).lean();\nif(!order||order.status!=='completed') return res.status(400).json({error:'Order not completed'});\nconst me=String(req.user._id); const b=String(order.buyer), s=String(order.seller);\nif(me!==b&&me!==s) return res.status(403).json({error:'Forbidden'});\nconst revieweeId = me===b? s : b;"
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "Unauthenticated, repeatable requests."
+   },
+   "impact": {
+    "score": "medium",
+    "reason": "Integrity of the reputation system (karma trust signal) for all users; no funds or confidentiality affected."
+   },
+   "overall_severity": "medium"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "Real handler exercised independently in the sandboxed harness; rating values are schema-valid."
+  }
+ },
+ {
+  "verdict": "needs_validation",
+  "fingerprint": "shopredlive:express:unauthenticated-upload-no-quota",
+  "title": "Unauthenticated POST /upload writes up to 50 MiB per request to the API host's disk with no quota, rate limit or cleanup",
+  "description": "POST /upload needs no identity and has no rate limit. Each request can store 10 files of up to 5 MiB in a single shared directory (../uploads). The server never deletes uploads, including ones never attached to a listing. The retained resource is persistent and large compared with requester effort (about 20 requests per GiB), and a full volume affects every user of the API host (failed uploads and any co-located writes). Whether this reaches a meaningful shared limit depends on the deployed volume size, whether the filesystem is ephemeral, and any ingress body or rate limits, none of which are in the repository.",
+  "claimed_root_cause": "No authentication, per-caller quota, aggregate cap or orphan cleanup on the upload path (server.js:38-61, 741-748). multer limits only per-file size and the array count.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 741,
+    "scope": "POST /upload",
+    "description": "upload.array('images', 10) with no identity check or rate limit."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 53,
+    "scope": "multer config",
+    "description": "limits: { fileSize: 5 MiB } only. The cap is 10 files per request, with no per-caller or aggregate quota."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 44,
+    "scope": "multer.diskStorage",
+    "description": "Files are persisted to uploadsDir with unique names. server.js contains no unlink or rm of uploads."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 38,
+    "description": "uploadsDir is one shared local directory outside the server folder."
+   },
+   {
+    "file": "server/server.js",
+    "line": 71,
+    "description": "The uploads are served statically, so stored files persist and are reachable for as long as the volume persists."
+   }
+  ],
+  "blockers": [
+   "The Railway service's disk or volume size, whether /uploads persists across deploys or restarts, and any ingress request-body or rate limits in front of POST /upload are not in source. Disk-fill testing is prohibited."
+  ],
+  "validation_plan": {
+   "local": "Source-only: confirmed there is no authentication, quota or deletion path. Do not perform any fill test locally beyond a single small upload.",
+   "deployment": "The owner checks the Railway service volume configuration and size, whether the uploads directory survives redeploys, whether other writers (logs, temp) share that volume, and any proxy body-size or rate limits on POST /upload. No fill test."
+  }
+ },
+ {
+  "verdict": "rejected",
+  "fingerprint": "shopredlive:express:upload-unanchored-extension-filter",
+  "title": "Upload filter accepts any extension containing an image substring; served Content-Type then depends on mime-db",
+  "description": "The multer fileFilter tests the unanchored /jpeg|jpg|png|gif|webp/ against the extension and the client mimetype. So x.gifhtml with Content-Type image/gif is accepted, stored with its extension, and served by express.static on the API origin without nosniff. The candidate claimed this could be stored XSS if mime-db maps such an extension to an active type.",
+  "claimed_root_cause": "Unanchored substring regex in the extension and mime allowlist (server.js:55-57), the original extension stored verbatim (47), and static serving without a type override (71).",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 741,
+    "scope": "POST /upload",
+    "description": "Unauthenticated multipart upload of up to 10 files."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 55,
+    "scope": "multer fileFilter",
+    "description": "The unanchored regex accepts extensions such as .gifhtml or .pngsvg."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 47,
+    "scope": "multer diskStorage filename",
+    "description": "Stored as random + path.extname(originalname)."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 71,
+    "scope": "express.static('/uploads')",
+    "description": "Content-Type is chosen by send/mime-types from the extension."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/package-lock.json",
+    "line": 1524,
+    "description": "The lockfile resolves express 5.1.0, serve-static 2.2.0, send 1.2.0, mime-types 3.0.1 and mime-db 1.54.0."
+   }
+  ],
+  "reason": "Refuted for the lockfile-resolved dependency set. No extension that passes the filter maps to an active type (HTML, SVG, XML or script) in mime-db 1.54.0. send 1.2.0 falls back to application/octet-stream for unknown extensions, which browsers download rather than render, so no script executes on the API origin. The unanchored regex and the missing X-Content-Type-Options header are hardening items (anchor the allowlist to exact extensions, derive the stored extension from the validated type, set nosniff and Content-Disposition on /uploads) and not a demonstrated vulnerability."
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:express:user-patch-response-leaks-credential-hashes",
+  "title": "User-update and product-update responses return the password hash, reset-token hash and MFA code hash of any user",
+  "description": "GET /user/:id explicitly excludes password, passwordResetTokenHash, passwordResetExpiresAt and mfa.codeHash, but two unauthenticated update routes serialize full user documents with no projection: PATCH /user/:id returns the updated user, and PATCH /product/:id returns the product with seller and buyer populated as full user documents. An anonymous caller sending PATCH /user/<victimId> {} (or a no-op field), or PATCH /product/<listingId> {\"price\":<current price>} for any public listing, receives the user's bcrypt password hash, passwordResetTokenHash, mfa.activeChallengeId and mfa.codeHash = sha256(challengeId:6-digit code). That code space is at most 900,000 values, so the leaked hash plus the leaked challengeId lets an attacker recover a pending login MFA code by offline enumeration. The legitimate Profile client also stores the PATCH /user response (with the hashes) in localStorage via login(updated).",
+  "root_cause": "Neither User schema marks secret fields select:false, and the update handlers serialize full user documents with no projection: server/server.js:808 res.json(user) on the PATCH /user/:id findByIdAndUpdate result, and server/server.js:569/605 populate('seller buyer') with no field selection followed by res.json(updatedProduct). Sibling read routes (server/server.js:236, and populate(..., 'name actualName profilePic') elsewhere) apply projections that these handlers omit.",
+  "intended_behavior": "Credential and verifier material (password hash, reset-token hash, MFA code hash) is never returned by any API response, consistent with the exclusions already applied to GET /user/:id and GET /users.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 796,
+    "scope": "app.patch('/user/:id')",
+    "description": "Unauthenticated; an empty body {} is sufficient (deletes on absent keys are no-ops)."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 802,
+    "scope": "app.patch('/user/:id')",
+    "description": "findByIdAndUpdate(..., {new:true}) returns the full document with no .select() projection."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 808,
+    "scope": "app.patch('/user/:id')",
+    "description": "res.json(user) serializes password, passwordResetTokenHash and mfa.codeHash to the anonymous caller."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 236,
+    "description": "Sibling GET /user/:id applies .select('-password -passwordResetTokenHash -passwordResetExpiresAt -mfa.codeHash'), which shows the intended projection policy that PATCH omits."
+   },
+   {
+    "file": "server/services/security.js",
+    "line": 155,
+    "description": "codeHash = safeHash(`${challengeId}:${code}`) with code in 100000-999999 (line 153), so a leaked codeHash plus the leaked challengeId yields the 6-digit code by at most 900k-iteration offline enumeration."
+   },
+   {
+    "file": "src/components/Profile.js",
+    "line": 160,
+    "description": "The client stores the PATCH response (including the hashes) as the session user via login(updated) (setUserData(updated) on the preceding line 159 also retains it in component state)."
+   },
+   {
+    "file": "server/server.js",
+    "line": 569,
+    "description": "PATCH /product/:id (unauthenticated, server.js:545) chains .populate('seller buyer') with no select, so the seller and buyer are full user documents."
+   },
+   {
+    "file": "server/server.js",
+    "line": 605,
+    "description": "res.json(updatedProduct) serializes the populated seller/buyer including password, passwordResetTokenHash and mfa.codeHash."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None."
+   },
+   {
+    "kind": "data_state",
+    "description": "Victim _id known (public). The MFA-code impact applies while a challenge is pending, i.e. after someone holding the password triggered step-up."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Anonymous HTTP client with a victim's public _id, or the id of any public listing.",
+   "payloads": [
+    "PATCH /user/<victimId> {}",
+    "PATCH /product/<listingId> {\"price\":<current price>}"
+   ],
+   "instructions": [
+    "As an anonymous client, send PATCH /user/<victimId> with an empty JSON body (or a field set to its current value) and inspect the response body.",
+    "Send PATCH /product/<listingId> setting price to its current value and inspect response.seller (and response.buyer if set).",
+    "Observe password (bcrypt hash), passwordResetTokenHash and mfa.codeHash with mfa.activeChallengeId in both responses, while GET /user/<victimId> omits them."
+   ],
+   "observed_result": "Local sandboxed harness run (agents/f3-account/artifacts/check-response-leak.txt) with a dummy seller (passwordResetTokenHash and mfa.codeHash set) and listing: GET /user/:id -> 200 with password, passwordResetTokenHash and mfa.codeHash all <absent>; PATCH /user/:id {} -> 200 with password, passwordResetTokenHash, mfa.codeHash and mfa.activeChallengeId all <present>; PATCH /product/:id {price:10} -> 200 with response.seller.password, seller.passwordResetTokenHash and seller.mfa.codeHash all <present>. Values were printed only as <present>/<absent>. Fidelity: the fake mongoose has simplified populate and no select:false support, but neither real schema declares select:false and neither handler projects, so real Mongoose returns the same fields."
+  },
+  "remediation": {
+   "strategy": "Mark the secret fields select:false in both User schemas so they are never serialized by default, and also apply explicit public projections on every user-returning route, including populate('seller buyer', 'name actualName profilePic') on PATCH /product/:id and a .select() on PATCH /user/:id.",
+   "code_changes": [
+    {
+     "file_name": "server/models/users.js",
+     "fixed_code": "password: { type: String, required: true, select: false },\n// ...\npasswordResetTokenHash: { type: String, select: false },\npasswordResetExpiresAt: { type: Date, select: false },\nmfa: { activeChallengeId: { type: String }, codeHash: { type: String, select: false }, /* ... */ }"
+    },
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "// PATCH /product/:id\n).populate('seller', 'name actualName profilePic').populate('buyer', 'name actualName profilePic');\n// PATCH /user/:id\n).select('-password -passwordResetTokenHash -passwordResetExpiresAt -mfa.codeHash').populate(\"products savedProducts\");"
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "One anonymous request with a public user or listing id."
+   },
+   "impact": {
+    "score": "medium",
+    "reason": "Discloses offline-crackable bcrypt hashes for any user (every seller via their listings) and lets an attacker who already holds a password recover the pending step-up MFA code; it does not by itself grant access without further work."
+   },
+   "overall_severity": "medium"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "No projection and no select:false at the cited lines, and the leak was reproduced locally on both routes; the behavior does not depend on the harness's populate or casting limits."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:express:user-subresource-owner-not-bound",
+  "title": "User sub-resources (devices, saved searches, saved products, profile PII) are readable and writable for any user id",
+  "description": "GET /user/:id, GET /user/:id/devices, PATCH /user/:id/devices/revoke, GET/POST /user/:id/saved-searches, DELETE /user/:id/saved-searches/:searchId, POST /user/:id/saved-searches/:searchId/run, and POST /user/:id/save-product|unsave-product all select the user only by the path :id with no authentication or ownership check. An anonymous caller can read another user's email, phone, known-device fingerprints, IPs, user agents and geo, plus mfa.activeChallengeId and stripe.accountId; can untrust the victim's devices (forcing MFA on their next login); can plant, read or delete saved searches (a planted search generates victim notifications when run); and can alter saved products.",
+  "root_cause": "Express performs no caller authentication (server.js:63-71). Each /user/:id* handler at server/server.js:233-271 and 770-895 trusts req.params.id as the acting principal and performs no ownership check.",
+  "intended_behavior": "Each /user/:id* route is available only to the authenticated owner of :id (or an admin). Public profile reads return only public fields (name, actualName, profilePic, karma, isVerifiedStudent, listings).",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 246,
+    "scope": "app.get('/user/:id/devices')",
+    "description": "Unauthenticated; user selected by path id."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 248,
+    "scope": "app.get('/user/:id/devices')",
+    "description": "UserModel.findById(req.params.id).select('knownDevices') with no owner binding."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 250,
+    "scope": "app.get('/user/:id/devices')",
+    "description": "res.json(user.knownDevices) discloses device fingerprints, IPs, user agents and geo. Sibling writes with the same pattern: revoke 266-267, saved-search create 851-852, delete 866-872, save-product 773-776."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 236,
+    "description": "GET /user/:id excludes only credential fields; email, phone, knownDevices, lastLoginIp, mfa.activeChallengeId and stripe are returned to any caller."
+   },
+   {
+    "file": "server/server.js",
+    "line": 266,
+    "description": "devices/revoke sets trusted=false on any user's device given only :id and the fingerprint (which the GET discloses)."
+   },
+   {
+    "file": "server/server.js",
+    "line": 866,
+    "description": "saved-search delete filters the victim's savedSearches by searchId with no owner check."
+   },
+   {
+    "file": "server/server.js",
+    "line": 773,
+    "description": "save-product issues $addToSet on any user id with no owner check."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None."
+   },
+   {
+    "kind": "data_state",
+    "description": "Victim _id known (public via GET /users)."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Anonymous HTTP client with a victim's public _id.",
+   "payloads": [
+    "GET /user/<victimId>/devices",
+    "PATCH /user/<victimId>/devices/revoke {\"fingerprint\":\"<disclosed fp>\"}",
+    "GET /user/<victimId>/saved-searches",
+    "POST /user/<victimId>/saved-searches {\"query\":\"planted\"}",
+    "DELETE /user/<victimId>/saved-searches/<searchId>",
+    "POST /user/<victimId>/save-product {\"productId\":\"<id>\"}"
+   ],
+   "instructions": [
+    "As an anonymous client, call each endpoint with no auth headers against a victim _id.",
+    "Observe reads returning the victim's device/PII data and writes (revoke, saved-search create/delete, save-product) succeeding."
+   ],
+   "observed_result": "Source establishes that none of these handlers (server.js:233-271, 770-895) reads any caller identity -- there is no auth middleware and the acting user is always req.params.id -- so every read and write is cross-user. I re-read each handler directly; independent sandbox re-execution was unavailable to me (the oversight control blocked creating the required script), but the absence of any identity check is a plain source fact independent of harness fidelity, and the hunter's local run (agents/h-account/artifacts/check-user-patch-mass-assign.txt) observed the device read, revoke, saved-search list/plant/delete and save-product all returning 200 for an anonymous caller."
+  },
+  "remediation": {
+   "strategy": "Add authentication middleware that derives the caller from a server-issued session, and require caller == :id on every /user/:id* route. Restrict GET /user/:id for non-owners to a public projection.",
+   "code_changes": [
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "function requireSelf(req, res, next) { if (!req.auth || String(req.auth.userId) !== String(req.params.id)) return res.status(403).json({ error: 'Forbidden' }); next(); }\napp.get('/user/:id/devices', requireAuth, requireSelf, handler);\napp.patch('/user/:id/devices/revoke', requireAuth, requireSelf, handler);\n// likewise saved-searches*, save-product, unsave-product; GET /user/:id for non-owner: .select('name actualName profilePic karma isVerifiedStudent products')"
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "Single anonymous requests with a public id."
+   },
+   "impact": {
+    "score": "medium",
+    "reason": "Cross-user disclosure of PII (email, phone, IPs, device and geo history) and low-integrity tampering with another user's devices, saved searches and saved items. No credential or financial impact on its own."
+   },
+   "overall_severity": "medium"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "No identity check exists anywhere in these handlers (plain source fact, confirmed by direct re-read and by the empty auth-middleware grep), and the hunter's run observed the cross-user reads and writes."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:next:create-intent-body-buyerid-identity",
+  "title": "Unauthenticated create-intent trusts body buyerId: forged orders for any buyer and velocity lockout of victims",
+  "description": "POST /api/payments/create-intent takes buyerId from the JSON body and never authenticates the caller (no Next middleware/proxy exists under src/ or the repo root). Any anonymous party who knows a user's ObjectId can create pending_payment orders attributed to that user and, because checkTransactionVelocity is keyed on the same body buyerId, push the victim over the high-value velocity limit so the victim's own checkout is refused with 429 for the 30-minute window (renewable). The seller receives a 'High velocity purchase blocked' notification. Conversely, rotating buyerId evades the velocity control.",
+  "root_cause": "Purchase identity is the client-supplied body.buyerId (route.js:15) rather than a server-authenticated session; the legitimate checkout page sends localStorage user._id (checkout/page.js:52). Same systemic absence of server-side caller authentication as the Express API.",
+  "intended_behavior": "The buyer must be derived from an authenticated server session; orders and velocity counters are bound to that identity, and requests naming another user's buyerId are rejected.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "src/app/api/payments/create-intent/route.js",
+    "line": 12,
+    "scope": "POST",
+    "description": "Unauthenticated Next route handler; no session, cookie or token is read."
+   },
+   {
+    "kind": "propagation",
+    "file": "src/app/api/payments/create-intent/route.js",
+    "line": 15,
+    "scope": "POST",
+    "description": "buyerId = String(body.buyerId) taken verbatim from the request body."
+   },
+   {
+    "kind": "propagation",
+    "file": "src/app/api/payments/create-intent/route.js",
+    "line": 27,
+    "scope": "POST",
+    "description": "UserModel.findById(buyerId) only checks the user exists."
+   },
+   {
+    "kind": "propagation",
+    "file": "src/app/api/payments/create-intent/route.js",
+    "line": 36,
+    "scope": "POST",
+    "description": "checkTransactionVelocity keyed on the body buyerId (security.js:227 counts recent orders with buyer=buyerId)."
+   },
+   {
+    "kind": "sink",
+    "file": "src/app/api/payments/create-intent/route.js",
+    "line": 64,
+    "scope": "POST",
+    "description": "OrderModel.create({buyer: buyer._id, status:'pending_payment', ...}) persists an order attributed to the victim before any Stripe call."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "src/app/api/payments/create-intent/route.js",
+    "line": 15,
+    "description": "buyerId from body with no binding to caller."
+   },
+   {
+    "file": "src/lib/security.js",
+    "line": 227,
+    "description": "Velocity counts orders by buyer id in a 30-minute window; flagged when >=2 high-value orders or aggregate >= 3x threshold."
+   },
+   {
+    "file": "src/app/api/payments/create-intent/route.js",
+    "line": 55,
+    "description": "Flagged velocity returns 429 'Purchase blocked for review' to whoever presents that buyerId, including the real user."
+   },
+   {
+    "file": "src/app/checkout/page.js",
+    "line": 52,
+    "description": "Legitimate client sends buyerId from localStorage user._id, confirming the body id is the only identity."
+   },
+   {
+    "file": "src/models/Order.js",
+    "line": 103,
+    "description": "timestamps:true supplies createdAt used by the velocity window under real Mongoose."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None; anonymous HTTP POST to the Next app."
+   },
+   {
+    "kind": "data_state",
+    "description": "Attacker knows the victim's user ObjectId (exposed by public Express listing endpoints) and an existing product id; for the lockout effect the product price must be >= HIGH_VALUE_TRANSACTION_THRESHOLD (default 75)."
+   },
+   {
+    "kind": "system_configuration",
+    "description": "Next app connected to the shared MongoDB; order creation precedes and does not depend on Stripe configuration."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Anonymous internet client holding a victim user id and a product id.",
+   "payloads": [
+    "POST /api/payments/create-intent {\"productId\":\"<dummy product id, price 100 USD>\",\"buyerId\":\"<dummy victim id>\"} (sent twice, no auth headers)",
+    "POST /api/payments/create-intent {\"productId\":\"<same>\",\"buyerId\":\"<dummy victim id>\"} (victim's own attempt)"
+   ],
+   "instructions": [
+    "In the parent-approved sandbox, create dummy seller, victim and a product priced 100 USD in the harness store.",
+    "Invoke the real route module's POST twice with body buyerId = victim id and no auth headers; count orders with buyer=victim.",
+    "Invoke POST a third time as the victim and record the response; then invoke once with a fresh buyerId.",
+    "Command: tools/run-sandboxed.sh v-pay node --import tools/harness/register.mjs vpay.mjs identity (script and output in agents/v-pay/artifacts/check-create-intent-identity.txt). Harness fidelity limits: in-memory mongoose fake (no schema validation/ObjectId casting; all ids used are real generated ids and all values schema-valid), Next route invoked directly without the Next runtime, Stripe SDK unavailable so createManagedPaymentIntent used its mock branch. The Order write at route.js:64 precedes the Stripe call, and Order has timestamps:true (src/models/Order.js:103) so the createdAt velocity window holds under real Mongoose; the observed DB effect does not depend on Stripe."
+   ],
+   "observed_result": "Both anonymous calls returned 200 with order.buyer = victim id and status pending_payment; store held 2 orders with buyer=victim; the victim's subsequent call returned 429 {error:'Purchase blocked for review', velocity:{flagged:true, highValueOrders:2, aggregateSpend:300}}; the seller received a 'High velocity purchase blocked' notification; a call with a different fresh buyerId returned 200."
+  },
+  "remediation": {
+   "strategy": "Authenticate the Next route with a server-side session (e.g. signed httpOnly cookie issued at /api/auth/login) and derive buyerId from it; ignore body.buyerId. Key velocity on the authenticated user. Regression test: a request whose body buyerId differs from the session user is rejected (401/403) and creates no Order.",
+   "code_changes": [
+    {
+     "file_name": "src/app/api/payments/create-intent/route.js",
+     "fixed_code": "const session = await getSessionUser(req); // server-verified session lookup\nif (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });\nconst buyerId = String(session._id);"
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "No authentication; user ids are discoverable; a single JSON POST suffices."
+   },
+   "impact": {
+    "score": "medium",
+    "reason": "Persistent forged order records attributed to arbitrary buyers and a repeatable denial of the victim's checkout for high-value items, plus evasion of the velocity anti-fraud control; no direct fund movement demonstrated."
+   },
+   "overall_severity": "medium"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "Linear source path re-read; independently reproduced with the real route module; the effect occurs before and independently of Stripe and relies only on Mongo find/create semantics."
+  }
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:next:create-intent-no-listing-state-check",
+  "title": "create-intent does not check listing status, moderation state or buyer != seller",
+  "description": "create-intent accepts any existing product regardless of status (sold, removed, draft, expired, reserved) or moderation.status (removed), and allows the buyer to be the seller. It creates a pending_payment order and a PaymentIntent (with transfer to the seller's account when set) for listings that moderation removed or that were already sold, and permits self-dealing orders.",
+  "root_cause": "The only gate after lookup is existence of product and buyer (route.js:30); no listing state-machine or party check precedes OrderModel.create (line 64) and createManagedPaymentIntent (line 91).",
+  "intended_behavior": "Only status=active, non-removed listings can be checked out, by a buyer distinct from the seller, with the listing atomically reserved.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "src/app/api/payments/create-intent/route.js",
+    "line": 12,
+    "scope": "POST",
+    "description": "Unauthenticated checkout entry."
+   },
+   {
+    "kind": "propagation",
+    "file": "src/app/api/payments/create-intent/route.js",
+    "line": 26,
+    "scope": "POST",
+    "description": "Product loaded with seller; status/moderation fields never inspected."
+   },
+   {
+    "kind": "propagation",
+    "file": "src/app/api/payments/create-intent/route.js",
+    "line": 30,
+    "scope": "POST",
+    "description": "Only null checks on product and buyer."
+   },
+   {
+    "kind": "sink",
+    "file": "src/app/api/payments/create-intent/route.js",
+    "line": 64,
+    "scope": "POST",
+    "description": "Order created for a sold/moderation-removed listing or with buyer==seller, followed by createManagedPaymentIntent (line 91) routed to the seller account."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "src/models/Product.js",
+    "line": 21,
+    "description": "Product status enum (active/reserved/sold/removed/draft/expired) and moderation.status (line 22) exist but are ignored by the route."
+   },
+   {
+    "file": "src/app/api/payments/create-intent/route.js",
+    "line": 30,
+    "description": "Existence-only check."
+   },
+   {
+    "file": "src/app/api/payments/create-intent/route.js",
+    "line": 94,
+    "description": "PaymentIntent is still routed to the seller account for removed listings."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "None."
+   },
+   {
+    "kind": "data_state",
+    "description": "A product id whose listing is sold or removed by moderation, or owned by the caller-chosen buyer."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "Anonymous client, or a seller acting as their own buyer.",
+   "payloads": [
+    "POST /api/payments/create-intent {\"productId\":\"<dummy product status=sold, moderation.status=removed>\",\"buyerId\":\"<dummy user>\"}",
+    "POST /api/payments/create-intent {\"productId\":\"<dummy active product>\",\"buyerId\":\"<that product's seller id>\"}"
+   ],
+   "instructions": [
+    "Command: tools/run-sandboxed.sh v-pay node --import tools/harness/register.mjs vpay.mjs state (script and output in agents/v-pay/artifacts/check-create-intent-state.txt).",
+    "Harness fidelity limits: in-memory mongoose fake (no schema validation/ObjectId casting; all ids used are real generated ids and all values schema-valid), Next route invoked directly without the Next runtime, Stripe SDK unavailable so createManagedPaymentIntent used its mock branch. The Order write at route.js:64 precedes the Stripe call, and Order has timestamps:true (src/models/Order.js:103) so the createdAt velocity window holds under real Mongoose; the observed DB effect does not depend on Stripe."
+   ],
+   "observed_result": "Sold + moderation-removed product: 200, order status pending_payment, paymentIntentId returned. buyerId = seller id: 200 with order.buyer == order.seller."
+  },
+  "remediation": {
+   "strategy": "Before creating the order require product.status==='active' and product.moderation?.status!=='removed', reject String(product.seller._id)===buyerId, and atomically reserve the listing (findOneAndUpdate status active->reserved). Regression: sold/removed/self purchases return 409/403 and create no Order.",
+   "code_changes": [
+    {
+     "file_name": "src/app/api/payments/create-intent/route.js",
+     "fixed_code": "if (product.status !== 'active' || product.moderation?.status === 'removed') return NextResponse.json({ error: 'Listing unavailable' }, { status: 409 });\nif (String(product.seller._id) === String(buyer._id)) return NextResponse.json({ error: 'Cannot buy own listing' }, { status: 403 });"
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "medium",
+    "reason": "Requires only a product id; reachable anonymously."
+   },
+   "impact": {
+    "score": "low",
+    "reason": "Moderation-removed or sold listings remain purchasable and self-dealing orders can be created; integrity issue without demonstrated fund loss."
+   },
+   "overall_severity": "low"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "Absence of checks is source-evident and was independently reproduced with the real route; no schema-level guard would block these values (they are valid enum members)."
+  }
+ },
+ {
+  "verdict": "needs_validation",
+  "fingerprint": "shopredlive:next:create-intent-unverified-payout-destination",
+  "title": "Payment destination taken from a freely writable seller.stripe.accountId",
+  "description": "create-intent sets transfer_data.destination and on_behalf_of to product.seller.stripe.accountId. The only source-visible writer of that field is Express PATCH /user/:id, which applies $set: req.body without authentication; v-pay reproduced locally that an anonymous PATCH rewrites a dummy seller's stripe.accountId and that the next create-intent for that seller's listing builds a PaymentIntent payload with destination = the attacker-chosen value. Whether Stripe accepts the substituted destination (it must be a connected account of this platform) and whether an attacker can obtain such an account is not observable locally.",
+  "claimed_root_cause": "Payout destination is read from mutable user-profile data with no binding to a platform-verified Connect onboarding (no accountLinks/accounts.create flow exists in source), so whoever can write user documents controls where buyer payments are transferred.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 796,
+    "scope": "PATCH /user/:id",
+    "description": "Unauthenticated $set: req.body can set stripe.accountId on any user (only password, isAdmin, moderation keys are deleted at 799-801)."
+   },
+   {
+    "kind": "propagation",
+    "file": "src/app/api/payments/create-intent/route.js",
+    "line": 26,
+    "scope": "POST create-intent",
+    "description": "Seller populated including the 'stripe' field."
+   },
+   {
+    "kind": "propagation",
+    "file": "src/app/api/payments/create-intent/route.js",
+    "line": 94,
+    "scope": "POST create-intent",
+    "description": "sellerStripeAccountId = product.seller.stripe.accountId with no verification."
+   },
+   {
+    "kind": "sink",
+    "file": "src/lib/stripe.js",
+    "line": 53,
+    "scope": "createManagedPaymentIntent",
+    "description": "transfer_data.destination and on_behalf_of (line 55) set to that value, then stripe.paymentIntents.create (line 70)."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 799,
+    "description": "PATCH /user/:id strips only password, isAdmin, moderation before $set (line 804)."
+   },
+   {
+    "file": "src/lib/stripe.js",
+    "line": 52,
+    "description": "Any truthy accountId becomes the transfer destination."
+   },
+   {
+    "file": "src/models/User.js",
+    "line": 62,
+    "description": "stripe.accountId is a plain trimmed String with no provenance; server/models/users.js:63 likewise."
+   }
+  ],
+  "blockers": [
+   "Stripe SDK is unavailable in the sandbox and no network is permitted: whether stripe.paymentIntents.create accepts a transfer_data.destination/on_behalf_of that is a different connected account of this platform cannot be observed locally.",
+   "Whether an attacker can obtain a connected account under this platform's Stripe Connect configuration (no onboarding flow in source) is a Stripe-dashboard/deployment fact outside source."
+  ],
+  "validation_plan": {
+   "local": "Done: tools/run-sandboxed.sh v-pay node --import tools/harness/register.mjs vpay.mjs payout shows the source-level redirection (anonymous PATCH writes stripe.accountId; create-intent payload destination equals the attacker value). Harness limits: in-memory mongoose fake (no schema validation; the $set shape is schema-valid for server/models/users.js), express middleware no-ops, Stripe mock branch only.",
+   "deployment": "Owner, in Stripe test mode with two test connected accounts A and B under the platform: set seller A's stripe.accountId to B via PATCH /user/:id on a staging deployment, create a PaymentIntent for A's listing, and observe whether Stripe accepts transfer_data.destination=B and on_behalf_of=B; also review in the Stripe dashboard how connected accounts are created (whether a non-seller can self-onboard to obtain a connected account id). Non-destructive: test mode only, no live funds."
+  }
+ },
+ {
+  "verdict": "needs_validation",
+  "fingerprint": "shopredlive:repository:seed-admin-default-credentials",
+  "title": "Committed seed data defines two admin accounts with public plaintext passwords; the seed script writes them to whatever MONGODB_URI points at",
+  "description": "test_data/test_data.json and test_data/test_users.json commit 20 user records with plaintext passwords; two have isAdmin:true. docs/CONTRIBUTING.md points readers to these credentials. test_data/import_test_data.js connects to process.env.MONGODB_URI without checking that the host is local, deletes all users, products and categories, and inserts the seed users with bcrypt hashes of the committed passwords and their isAdmin flag. Next auth (src/lib/mongodb.js) uses the same variable, and docs/DEPLOYMENT.md tells operators to set it to the Atlas cluster. If the script was ever run against the deployed database, anyone who can read the repository can log in as an admin through Next /api/auth/login. The risk-based MFA step does not stop this: the code is delivered as a Notification, which a separate finding shows is readable anonymously. A seeded admin unlocks the admin moderation UI. Today Express admin authorization already trusts a body actorId (server/server.js:1512), so the extra impact over that shared missing-authentication root cause is small; it becomes a direct admin takeover once caller authentication is added. Password values are not reproduced here.",
+  "claimed_root_cause": "Seed credentials, including admin accounts, are committed in plaintext, and the seed script has no guard against non-local targets: it honours MONGODB_URI without refusing remote or production hosts, and it does not force isAdmin:false or generate random passwords.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "src/app/api/auth/login/route.js",
+    "line": 38,
+    "scope": "POST /api/auth/login",
+    "description": "Anonymous login; the email and password come from the body (lines 45-46). An attacker submits a committed seed admin email and password."
+   },
+   {
+    "kind": "propagation",
+    "file": "src/app/api/auth/login/route.js",
+    "line": 69,
+    "scope": "POST /api/auth/login",
+    "description": "validatePassword uses bcrypt.compare against the stored hash, which import_test_data.js:60 derived from the committed plaintext."
+   },
+   {
+    "kind": "sink",
+    "file": "src/app/api/auth/login/route.js",
+    "line": 145,
+    "scope": "POST /api/auth/login",
+    "description": "Returns the userId and sanitizeUser(user), including isAdmin:true; the client stores this as identity and shows admin moderation (src/components/AdminModeration.js:119, Header.js:113)."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "test_data/import_test_data.js",
+    "line": 12,
+    "description": "The connection target is process.env.MONGODB_URI with a loopback fallback; there is no check that the host is local."
+   },
+   {
+    "file": "test_data/import_test_data.js",
+    "line": 32,
+    "description": "UserModel.deleteMany({}) wipes all existing users before seeding (products and categories at lines 31 and 33)."
+   },
+   {
+    "file": "test_data/import_test_data.js",
+    "line": 60,
+    "description": "The committed plaintext seed password is bcrypt-hashed, so it becomes a working login."
+   },
+   {
+    "file": "test_data/import_test_data.js",
+    "line": 71,
+    "description": "isAdmin is copied from the seed record."
+   },
+   {
+    "file": "test_data/test_data.json",
+    "line": 13,
+    "description": "The first seed user (user_001) has isAdmin true; its plaintext password field is at line 7 (value not reproduced)."
+   },
+   {
+    "file": "test_data/test_data.json",
+    "line": 27,
+    "description": "The second seed user (user_002) has isAdmin true; its plaintext password field is at line 21 (value not reproduced)."
+   },
+   {
+    "file": "test_data/test_users.json",
+    "line": 12,
+    "description": "The same admin account appears again in test_users.json (password at line 6; the second admin is at lines 20 and 26)."
+   },
+   {
+    "file": "docs/CONTRIBUTING.md",
+    "line": 52,
+    "description": "The docs direct readers to test_data/test_users.json for test-user credentials."
+   },
+   {
+    "file": "docs/DEPLOYMENT.md",
+    "line": 25,
+    "description": "Operators are told to set MONGODB_URI to the Atlas connection string."
+   },
+   {
+    "file": "src/lib/mongodb.js",
+    "line": 3,
+    "description": "Next auth connects through the same MONGODB_URI variable as the seed script. Express hard-codes its URI at server/server.js:82, so Express /users/verify-login reaches seeded accounts only if that URI points at the same database."
+   },
+   {
+    "file": "server/server.js",
+    "line": 1512,
+    "description": "Admin authority comes from an isAdmin lookup on a user record, so a seeded admin record carries admin rights. That lookup uses a body actorId, which a separate finding covers."
+   }
+  ],
+  "blockers": [
+   "Whether import_test_data.js was ever run with the deployed (Atlas) MONGODB_URI, that is, whether the seeded admin emails exist in production with hashes of the committed passwords, is a deployment fact that source cannot show.",
+   "Whether the repository, and therefore test_data/, is publicly readable cannot be determined from source."
+  ],
+  "validation_plan": {
+   "local": "Nothing further locally: source confirms the script honours MONGODB_URI, wipes users, hashes the committed passwords and copies isAdmin; no npm script or startup hook runs it automatically. Running it under the stub harness would only re-show the operator action and adds no evidence about production.",
+   "deployment": "The owner exports, read-only, the user documents in the production database whose emails match the 20 seed records (especially the two isAdmin:true records). Offline, run bcrypt.compare of each exported hash against the corresponding committed seed password. Do not log in to the live site and do not modify any record. Any match confirms the finding; rotate or delete those accounts and add a non-local-host guard plus isAdmin:false and random passwords to the seed script."
+  }
+ },
+ {
+  "verdict": "rejected",
+  "fingerprint": "shopredlive:security:in-memory-maps-no-eviction",
+  "title": "Unauthenticated CAPTCHA issuance and spoofable-IP rate-limit buckets grow process memory without eviction",
+  "description": "captchaChallenges (Next) gains an entry per unauthenticated GET /api/security/captcha and only loses it on a successful verify. loginRateBuckets (Next and Express) gains an entry per caller-chosen X-Forwarded-For/email/User-Agent key and is never pruned.",
+  "claimed_root_cause": "Module-level Maps with no TTL sweep or size cap (src/lib/security.js:3-4, 80-98, 198-225; server/services/security.js:3-4, 82-100), keyed by request-controlled values.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "src/app/api/security/captcha/route.js",
+    "line": 6,
+    "scope": "GET /api/security/captcha",
+    "description": "Unauthenticated; calls issueCaptchaChallenge."
+   },
+   {
+    "kind": "propagation",
+    "file": "src/lib/security.js",
+    "line": 204,
+    "scope": "issueCaptchaChallenge",
+    "description": "captchaChallenges.set(randomUUID, record), with no removal on expiry."
+   },
+   {
+    "kind": "sink",
+    "file": "src/lib/security.js",
+    "line": 4,
+    "scope": "module scope",
+    "description": "A process-lifetime Map, deleted from only on a successful verify (223)."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "src/lib/security.js",
+    "line": 223,
+    "description": "The only deletion of captcha entries is on a successful solve."
+   },
+   {
+    "file": "server/services/security.js",
+    "line": 85,
+    "description": "Express loginRateBuckets is never pruned. It is reached only via POST /users/verify-login (server.js:283), and Express exposes no captcha issuance route."
+   }
+  ],
+  "reason": "The source defect (no eviction) is real, but it is not a meaningful availability vulnerability under the domain rules. There is no amplification: each request retains a few hundred bytes, less than the request itself, so exhausting a typical process heap takes millions of requests. That is volumetric flooding, which needs no code defect. The state lives only in process memory and clears on any restart or serverless recycle (the documented Next deployment is Vercel). No bounded input causes a superlinear or persistent shared effect. Treat it as hardening: add a periodic sweep of expired captcha and rate-limit entries plus an aggregate size cap, and key rate limits on the platform-provided client IP."
+ },
+ {
+  "verdict": "confirmed",
+  "fingerprint": "shopredlive:server:response-projection-pii-disclosure",
+  "title": "Unauthenticated bulk disclosure of user PII and security metadata via Express read endpoints with no authorization and projections that hide only credential hashes",
+  "description": "Every Express read endpoint is reachable by an anonymous caller (no session, token or cookie; CORS *), and object ids are themselves public through GET /users and GET /db. GET /db, GET /users and GET /user/:id use a projection that excludes only credential hashes (-password -passwordResetTokenHash -passwordResetExpiresAt -mfa.codeHash). They still return every PII and security field: email, phone, lastLoginIp, lastLoginGeo, the full knownDevices array (device fingerprint, ip, geo, user-agent, platform label, trusted flag), stripe.accountId, isAdmin, moderation status, and the plaintext query text of private savedSearches. GET /user/:id/devices returns knownDevices directly, GET /product/:id populates seller and buyer email, and GET /reports populates reporter and target email plus free-text report details, all with no authorization. The leaked knownDevices entry also weakens the new-device MFA step-up. The device fingerprint is sha256(user-agent|accept-language|sec-ch-ua|sec-ch-ua-platform|ip) truncated, and both the fingerprint and three of its five inputs are returned. The ip is also attacker-supplied through X-Forwarded-For. That leaves two low-entropy headers to brute-force offline against the leaked hash, after which an attacker who has the password logs in without MFA.",
+  "root_cause": "The Express API has no caller authentication (shared root cause). These read handlers add to it with projections that strip only credential hashes instead of allowing a public field set. With no per-request identity, no handler checks whether the caller may read the selected record. The .select() and .populate() projections therefore send PII and security metadata, notably knownDevices and lastLoginIp, to any reader across the browser-to-Express boundary.",
+  "intended_behavior": "A user's email, phone, login IP and geo, device fingerprints and trust state, payout account id, private saved-search terms, and admin/moderation flags are protected PII or security state. Read endpoints should return only the fields the requesting principal may see (for example a public seller card), and must authorize the reader before returning another account's record.",
+  "trace": [
+   {
+    "kind": "entrypoint",
+    "file": "server/server.js",
+    "line": 220,
+    "scope": "app.get('/users')",
+    "description": "Anonymous HTTP GET. No authentication middleware runs (app.use registers only cors(), express.json() and static), so any caller reaches this handler for every account."
+   },
+   {
+    "kind": "propagation",
+    "file": "server/server.js",
+    "line": 223,
+    "scope": "UserModel.find().select('-password -passwordResetTokenHash -passwordResetExpiresAt -mfa.codeHash')",
+    "description": "The projection excludes only credential hashes. PII and security fields (email, phone, lastLoginIp, knownDevices, stripe.accountId, savedSearches, isAdmin, moderation) stay in the result."
+   },
+   {
+    "kind": "sink",
+    "file": "server/server.js",
+    "line": 226,
+    "scope": "res.json(users)",
+    "description": "Full user documents for all accounts are serialized to the anonymous caller."
+   }
+  ],
+  "evidence": [
+   {
+    "file": "server/server.js",
+    "line": 236,
+    "description": "GET /user/:id (route at line 233) uses the same projection that hides only credential hashes and returns one account's full PII to any caller."
+   },
+   {
+    "file": "server/server.js",
+    "line": 246,
+    "description": "GET /user/:id/devices returns knownDevices (fingerprint, ip, geo, userAgent, label, trusted) with no authorization."
+   },
+   {
+    "file": "server/server.js",
+    "line": 168,
+    "description": "GET /db (route at line 152) returns all users with the same projection, plus products with seller and buyer email populated (lines 155-162)."
+   },
+   {
+    "file": "server/server.js",
+    "line": 479,
+    "description": "GET /product/:id populates seller email (and buyer email at line 483) for any anonymous viewer of a listing."
+   },
+   {
+    "file": "server/server.js",
+    "line": 1438,
+    "description": "GET /reports populates reporter and targetUser email (plus the target's moderation status) and returns free-text report details with no admin check."
+   },
+   {
+    "file": "server/server.js",
+    "line": 369,
+    "description": "The verify-login success response deletes only password from user.toObject(), so the mfa subdocument (and passwordResetTokenHash when set) is returned to the logging-in client. Observed: the mfa key is present."
+   },
+   {
+    "file": "server/services/security.js",
+    "line": 25,
+    "description": "buildDeviceFingerprint hashes user-agent, accept-language, sec-ch-ua, sec-ch-ua-platform and ip (XFF-controlled, lines 11-15). The leaked device entry discloses the user-agent, platform label, ip and the fingerprint itself, which allows offline reconstruction of the fingerprint."
+   },
+   {
+    "file": "server/services/security.js",
+    "line": 147,
+    "description": "requireMfa is false when the fingerprint matches a trusted known device and the ip and geo match the last login, so the reconstructed headers skip the MFA step-up."
+   }
+  ],
+  "conditions": [
+   {
+    "kind": "authentication_level",
+    "description": "The attacker is an anonymous network client. No credentials, session, token or cookie are needed to reach these endpoints."
+   },
+   {
+    "kind": "data_state",
+    "description": "Target accounts exist. knownDevices and lastLoginIp are populated after a login. The product and report variants need such records to exist. The MFA step-up bypass also needs the victim's password."
+   },
+   {
+    "kind": "system_configuration",
+    "description": "Express is deployed as documented on a public URL with cors() allowing all origins and no auth layer. Object ids are discoverable via GET /users and GET /db."
+   }
+  ],
+  "execution": {
+   "attacker_perspective": "An anonymous internet client enumerating the marketplace API to harvest user PII and security metadata.",
+   "payloads": [
+    "GET /users",
+    "GET /user/<victimId>",
+    "GET /user/<victimId>/devices",
+    "GET /db",
+    "GET /product/<productId>",
+    "GET /reports",
+    "POST /users/verify-login {email, password} with headers user-agent/sec-ch-ua-platform/x-forwarded-for from the leaked device plus the offline-recovered accept-language and sec-ch-ua"
+   ],
+   "instructions": [
+    "Inside the sandbox (tools/run-sandboxed.sh v-msg node v.cjs), load the real server/server.js through the parent stub harness.",
+    "Create dummy users (victim A with phone, stripe.accountId and a savedSearch), a product (seller B, buyer A) and a report. Have A log in once through POST /users/verify-login so that knownDevices and lastLoginIp are populated.",
+    "Send the GET payloads with no auth headers through h.invoke and record the returned fields.",
+    "Offline, hash candidate (accept-language, sec-ch-ua) pairs together with the leaked userAgent, label and ip until the result equals the leaked fingerprint. Then send one verify-login with the reconstructed headers, plus a control request with a wrong accept-language."
+   ],
+   "observed_result": "Anonymous GET /user/A returned email, phone, lastLoginIp=203.0.113.7, lastLoginGeo, stripe.accountId=acct_dummy_a, savedSearches[0].query='dummy private term', isAdmin, moderation and the full knownDevices entry (fingerprint, label, userAgent, ip, geo, trusted). No password or mfa.codeHash was returned. GET /users returned every account's email and device count. GET /db returned all users plus product seller and buyer emails. GET /user/A/devices returned the device entry. GET /product/P returned seller.email and buyer.email. GET /reports returned reporter and target email and the report details. Offline reconstruction matched the leaked fingerprint at the 19th candidate pair with no server requests. verify-login with the reconstructed headers then returned validPassword=true with no mfaRequired and created 0 new notifications, while the wrong-accept-language control returned mfaRequired=true. The verify-login success response included the mfa subdocument. Evidence: agents/v-msg/artifacts/check-v-leak.txt. Harness fidelity: in-memory mongoose/express fakes (simplified projection, no schema casting), fake bcrypt. Exclusion projection and res.json serialization of plain schema paths behave the same in real Mongoose."
+  },
+  "remediation": {
+   "strategy": "Add caller authentication and authorization to the Express API (shared fix). Change these read handlers from credential-hash exclusion lists to explicit lists of allowed public fields. Other users get only a public profile or seller card (name, actualName, profilePic, karma, isVerifiedStudent). Only the authenticated owner or an admin gets the full record. Never return email, phone, lastLoginIp/Geo, knownDevices, stripe.accountId, savedSearches, isAdmin, moderation, passwordResetTokenHash or the mfa subdocument to an unauthorized reader. Restrict GET /reports and the device routes to authenticated admins or owners. Strip passwordResetTokenHash and mfa from the verify-login response. Consider binding trusted devices to a server-issued random device cookie instead of a hash of request headers.",
+   "code_changes": [
+    {
+     "file_name": "server/server.js",
+     "fixed_code": "// GET /users: return allowed public fields only\nconst users = await UserModel.find().select('name actualName profilePic karma isVerifiedStudent createdAt').populate('products', 'name images price').exec();\n// GET /user/:id: owner/admin get full record (minus secrets); others get the public card\n// GET /user/:id/devices, PATCH .../devices/revoke, GET /reports: require authenticated owner/admin\n// verify-login success: const plain = user.toObject(); for (const k of ['password','passwordResetTokenHash','passwordResetExpiresAt','mfa']) delete plain[k];"
+    }
+   ]
+  },
+  "severity": {
+   "likelihood": {
+    "score": "high",
+    "reason": "No authentication is required, all target ids are public via GET /users and GET /db, and the endpoints are documented as deployed on a public URL with CORS *. The attack is trivially scriptable and was demonstrated locally."
+   },
+   "impact": {
+    "score": "high",
+    "reason": "Cross-user bulk read of PII (email, phone, login IP and geo, device fingerprints) and security or business state (payout account id, private saved-search terms, isAdmin, moderation) for every account. The leak also defeats the new-device MFA step-up for any account whose password the attacker already holds."
+   },
+   "overall_severity": "high"
+  },
+  "confidence": {
+   "score": "high",
+   "reason": "All cited lines were re-read and an independent sandboxed run reproduced each disclosure and the fingerprint reconstruction. The only fidelity caveat is the simplified Mongoose projection, and exclusion projections on plain schema paths behave the same in real Mongoose."
+  }
+ }
+]
