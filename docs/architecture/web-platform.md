@@ -145,3 +145,69 @@ flowchart LR
   `fetch` directly with their own `BACKEND_URL` constant. The cache lives in
   browser memory, so it is per tab and cleared on reload.
   `__tests__/lib/api.test.js` covers the cache behaviour.
+
+## Sequence: loading a listing page
+
+What happens when a student clicks a card on the home grid and lands on
+`/listing/[id]`. Everything after the page bundle loads is a browser-side
+`fetch` to Express; the Next.js server only serves the JS.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor S as Student
+    participant B as Browser
+    participant N as Next.js :3000
+    participant PD as ProductDetail (client)
+    participant E as Express :8000
+    participant M as MongoDB
+
+    S->>B: click ProductCard (Link to /listing/:id)
+    B->>N: GET /listing/:id (client-side navigation, RSC payload)
+    N-->>B: page.js + ProductDetail chunk
+    B->>PD: render with id from useParams()
+    Note over PD: AuthContext already hydrated from localStorage
+
+    par product
+        PD->>E: GET /product/:id
+        E->>M: findById + populate seller, buyer, category
+        M-->>E: product
+        E-->>PD: 200 product JSON (or 404)
+    and view counter
+        PD->>E: POST /product/:id/view
+        E->>M: $inc views
+    end
+
+    PD->>B: localStorage.recentlyViewed (keep newest 12)
+
+    par seller extras
+        PD->>E: GET /products/seller/:sellerId?limit=6
+    and
+        PD->>E: GET /products/related/:id?limit=6
+    and
+        PD->>E: GET /reviews/user/:sellerId
+    end
+    E-->>PD: lists, then avg rating computed in the browser
+
+    opt logged in
+        PD->>E: GET /user/:userId
+        E-->>PD: savedProducts (bookmark state)
+    end
+
+    B->>E: GET /uploads/<file> for each image
+    E-->>B: image (express.static)
+```
+
+Notes:
+
+- None of these requests go through `src/lib/api.js`, so revisiting a listing
+  refetches everything. `GET /product/:id` would be the obvious candidate if
+  we start using the cache more widely.
+- The view counter is bumped on every mount, including refreshes.
+- Actions on the page (save, offer, message seller, report, buy now) check
+  `user` from `AuthContext` first and `router.push('/login')` if it's null.
+
+The older PlantUML version of this flow is
+[`docs/UML/sequence/src/UC-FE-007-view-product-details.puml`](../UML/sequence/src/UC-FE-007-view-product-details.puml);
+it shows the fetch going through `/api/products/[id]`, but `ProductDetail.js`
+calls Express directly.
