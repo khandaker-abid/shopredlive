@@ -11,6 +11,12 @@ Code: `src/lib/security.js` (used by Next.js API routes),
 
 ## Trust boundaries
 
+![Trust boundaries with each security check drawn as a badge where it runs](img/security-architecture.png)
+
+Source: [`diagrams/security_architecture.py`](diagrams/security_architecture.py).
+Each badge is one layer from the table below, in the order it runs. Mermaid
+version of the boundaries:
+
 ```mermaid
 flowchart LR
     subgraph tb0["Boundary 0: untrusted client"]

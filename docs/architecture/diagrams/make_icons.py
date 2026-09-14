@@ -15,6 +15,16 @@ from _style import ICON_DIR
 # name: (label, fill gradient start, fill gradient end, border, shape)
 ICONS = {
     "signalhouse": ("SH", "#7B1FA2", "#CE93D8", "#4A148C", "circle"),
+    # security-check badges (amber = check, red = blocks/holds)
+    "ratelimit": ("429", "#E65100", "#FFB74D", "#BF360C", "circle"),
+    "captcha": ("PoW", "#E65100", "#FFB74D", "#BF360C", "circle"),
+    "lockout": ("5x", "#B71C1C", "#F07178", "#7F0000", "circle"),
+    "moderation": ("BAN", "#B71C1C", "#F07178", "#7F0000", "circle"),
+    "mfa": ("MFA", "#1565C0", "#64B5F6", "#0D47A1", "circle"),
+    "velocity": ("VEL", "#E65100", "#FFB74D", "#BF360C", "circle"),
+    "triangulation": ("GEO", "#E65100", "#FFB74D", "#BF360C", "circle"),
+    "payouthold": ("HOLD", "#B71C1C", "#F07178", "#7F0000", "circle"),
+    "signature": ("SIG", "#6A1B9A", "#CE93D8", "#4A148C", "circle"),
 }
 
 
@@ -24,7 +34,7 @@ digraph G {{
   bgcolor="transparent"; pad="0.05";
   node [shape={shape}, style="filled", fillcolor="{c1}:{c2}", gradientangle=90,
         color="{border}", penwidth=5, fontname="Helvetica-Bold", fontcolor="white",
-        fontsize=30, width=1.4, height=1.4, fixedsize=true, label="{label}"];
+        fontsize={30 if len(label) <= 3 else 24}, width=1.4, height=1.4, fixedsize=true, label="{label}"];
   n;
 }}
 """
