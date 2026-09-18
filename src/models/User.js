@@ -89,8 +89,20 @@ const UserSchema = new Schema(
   { timestamps: true }
 );
 
+const BCRYPT_HASH = /^\$2[aby]\$\d{2}\$/;
+
+// Hash on every write path (register, password reset, admin tools) so a
+// plaintext password can never reach the database. Already-hashed values are
+// left alone so callers that hash first are not double-hashed.
+UserSchema.pre('save', async function () {
+  if (!this.isModified('password') || !this.password) return;
+  if (BCRYPT_HASH.test(this.password)) return;
+  this.password = await bcrypt.hash(this.password, 10);
+});
+
 UserSchema.methods.validatePassword = async function (candidatePassword) {
-  return bcrypt.compare(candidatePassword, this.password);
+  if (!this.password || !BCRYPT_HASH.test(this.password)) return false;
+  return bcrypt.compare(String(candidatePassword || ''), this.password);
 };
 
 UserSchema.methods.isLocked = function () {

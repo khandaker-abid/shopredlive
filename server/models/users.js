@@ -95,6 +95,15 @@ UserSchema
     return 'users/' + this._id;
 });
 
+var BCRYPT_HASH = /^\$2[aby]\$\d{2}\$/;
+
+// Same guarantee as src/models/User.js: never persist a plaintext password.
+UserSchema.pre('save', async function () {
+    if (!this.isModified('password') || !this.password) return;
+    if (BCRYPT_HASH.test(this.password)) return;
+    this.password = await bcrypt.hash(this.password, 10);
+});
+
 UserSchema.methods.validatePassword = async function (x) {
     return await bcrypt.compare(x, this.password) //x is the possible password being checked
 }
