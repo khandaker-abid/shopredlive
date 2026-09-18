@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { forwardAuthHeaders } from '../../../../lib/session';
 
 const BACKEND_URL = process.env.BACKEND_URL || 'http://localhost:8000';
 
@@ -27,9 +28,7 @@ export async function PATCH(req, { params }) {
 
     const response = await fetch(`${BACKEND_URL}/product/${params.id}`, {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers: forwardAuthHeaders(req, { 'Content-Type': 'application/json' }),
       body: JSON.stringify(data),
     });
 
@@ -49,10 +48,11 @@ export async function PATCH(req, { params }) {
   }
 }
 
-export async function DELETE(_req, { params }) {
+export async function DELETE(req, { params }) {
   try {
     const response = await fetch(`${BACKEND_URL}/product/${params.id}`, {
       method: 'DELETE',
+      headers: forwardAuthHeaders(req),
     });
 
     if (!response.ok) {

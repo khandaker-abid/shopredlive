@@ -62,7 +62,7 @@ export default function LoginPage() {
         return;
       }
 
-      login(data.user);
+      login(data.user, data.token);
       router.push('/');
     } catch (err) {
       setError('Login failed. Please try again.');

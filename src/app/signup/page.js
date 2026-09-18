@@ -71,7 +71,7 @@ export default function SignupPage() {
         return;
       }
 
-      login(data.user);
+      login(data.user, data.token);
       router.push('/');
     } catch (err) {
       setError('Registration failed. Please try again.');

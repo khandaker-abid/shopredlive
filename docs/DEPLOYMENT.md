@@ -12,6 +12,8 @@ Before deploying, ensure all of these are set in your hosting platform:
 - [ ] `POW_CAPTCHA_DIFFICULTY` (recommended: `4` for production)
 - [ ] `HIGH_VALUE_TRANSACTION_THRESHOLD` (e.g. `200`)
 - [ ] `MONGODB_URI` — Atlas connection string (see below)
+- [ ] `AUTH_SECRET` — random string (32+ chars, e.g. `openssl rand -hex 32`) used to sign session tokens. **Must be identical on the Next.js and Express deployments.** Without it, development uses an insecure built-in default and logs a warning; production refuses to issue or accept tokens.
+- [ ] `AUTH_TOKEN_TTL_SECONDS` (optional) — session lifetime, default `604800` (7 days)
 
 ## MongoDB Atlas
 

@@ -64,6 +64,9 @@ STRIPE_SECRET_KEY=sk_test_xxx
 STRIPE_WEBHOOK_SECRET=whsec_xxx
 POW_CAPTCHA_DIFFICULTY=4
 HIGH_VALUE_TRANSACTION_THRESHOLD=75
+# Signs session tokens; use the same value for Next.js and Express.
+# Dev falls back to an insecure default with a warning; production requires it.
+AUTH_SECRET=replace_with_openssl_rand_hex_32
 ```
 
 ## Project Structure

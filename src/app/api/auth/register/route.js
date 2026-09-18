@@ -3,6 +3,7 @@ import connectMongo from '../../../../lib/mongodb';
 import UserModel from '../../../../models/User';
 import NotificationModel from '../../../../models/Notification';
 import { buildDeviceFingerprint, checkRateLimit, deriveGeoFromIp, getRequestIp, updateKnownDevice, verifyCaptchaChallenge } from '../../../../lib/security';
+import { issueSessionToken } from '../../../../lib/session';
 
 export const runtime = 'nodejs';
 
@@ -79,5 +80,5 @@ export async function POST(req) {
   const plain = user.toObject();
   delete plain.password;
 
-  return NextResponse.json({ success: true, isVerifiedStudent: user.isVerifiedStudent, userId: user._id, user: plain }, { status: 201 });
+  return NextResponse.json({ success: true, isVerifiedStudent: user.isVerifiedStudent, userId: user._id, user: plain, token: issueSessionToken(user) }, { status: 201 });
 }

@@ -3,17 +3,62 @@ const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:800
 const cache = new Map();
 const CACHE_TTL = 60000;
 
+// Session token issued by /api/auth/login and /api/auth/register. AuthContext
+// owns persistence; this module only holds the current value and attaches it.
+let authToken = null;
+
+export function setAuthToken(token) {
+  authToken = token || null;
+}
+
+export function getAuthToken() {
+  return authToken;
+}
+
+// Only send the token to our own backends, never to third-party URLs.
+export function shouldAttachAuth(url) {
+  if (typeof url !== 'string') return false;
+  return url.startsWith(BACKEND_URL) || url.startsWith('/api/');
+}
+
+export function withAuthHeaders(url, headers) {
+  const merged = new Headers(headers || undefined);
+  if (authToken && shouldAttachAuth(url) && !merged.has('Authorization')) {
+    merged.set('Authorization', `Bearer ${authToken}`);
+  }
+  return merged;
+}
+
+// Components still call fetch() against BACKEND_URL directly. Wrap the global
+// fetch once so those requests carry the session token without touching every
+// call site.
+export function installAuthFetch() {
+  if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
+  if (window.fetch.__shopredliveAuth) return;
+  const originalFetch = window.fetch.bind(window);
+  const authFetch = (input, init = {}) => {
+    const url = typeof input === 'string' ? input : input?.url;
+    if (!authToken || !shouldAttachAuth(url)) return originalFetch(input, init);
+    const baseHeaders = init.headers || (typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined);
+    return originalFetch(input, { ...init, headers: withAuthHeaders(url, baseHeaders) });
+  };
+  authFetch.__shopredliveAuth = true;
+  window.fetch = authFetch;
+}
+
 async function cachedFetch(url, options = {}) {
-  const cacheKey = url;
+  // Responses can be user-specific, so cache per token.
+  const cacheKey = authToken ? `${url}#${authToken.slice(-12)}` : url;
   const cached = cache.get(cacheKey);
 
   if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
     return cached.data;
   }
 
+  const authHeader = authToken && shouldAttachAuth(url) ? { Authorization: `Bearer ${authToken}` } : {};
   const response = await fetch(url, {
-    headers: { 'Accept': 'application/json' },
-    ...options
+    ...options,
+    headers: { 'Accept': 'application/json', ...authHeader, ...(options.headers || {}) }
   });
 
   if (!response.ok) {

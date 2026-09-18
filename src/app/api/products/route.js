@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { forwardAuthHeaders } from '../../../lib/session';
 
 const BACKEND_URL = process.env.BACKEND_URL || 'http://localhost:8000';
 
@@ -27,9 +28,7 @@ export async function POST(req) {
 
     const response = await fetch(`${BACKEND_URL}/newProduct`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers: forwardAuthHeaders(req, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ product: data }),
     });
 

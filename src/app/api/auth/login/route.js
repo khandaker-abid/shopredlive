@@ -13,6 +13,7 @@ import {
   verifyMfaChallenge,
   verifyCaptchaChallenge
 } from '../../../../lib/security';
+import { issueSessionToken } from '../../../../lib/session';
 
 export const runtime = 'nodejs';
 
@@ -147,6 +148,7 @@ export async function POST(req) {
     validPassword: true,
     userId: user._id,
     user: sanitizeUser(user),
+    token: issueSessionToken(user),
     risk
   });
 }
