@@ -29,6 +29,15 @@ const {
 const { createManagedPaymentIntent, pauseSellerPayouts } = require('./services/stripe');
 const { signalHouse } = require('./services/signalhouse');
 const { deliverSecret } = require('./lib/secretDelivery');
+const { requireAuth, optionalAuth, requireSelf, createRequireAdmin, isSelf } = require('./middleware/auth');
+const requireAdmin = createRequireAdmin(UserModel);
+
+// Fields anyone may see about another user (seller cards, public profiles).
+const PUBLIC_USER_FIELDS = 'name actualName profilePic karma isVerifiedStudent university campus responseTimeAvgMinutes responseTimeCount products createdAt';
+// What the account owner (or an admin) gets back for their own record.
+const OWNER_USER_EXCLUDE = '-password -passwordResetTokenHash -passwordResetExpiresAt -mfa';
+// Profile fields a user may change on their own account.
+const USER_EDITABLE_FIELDS = ['actualName', 'campus', 'phone', 'profilePic'];
 
 const express = require('express');
 const cors = require('cors');
@@ -161,7 +170,7 @@ async function encrypt(password) { //uses bcrypt and salt
 
 //all 
 
-app.get("/db", async (req,res) => {
+app.get("/db", requireAuth, requireAdmin, async (req,res) => {
     try {
         const products = await ProductModel.find()
             .populate({
@@ -178,14 +187,13 @@ app.get("/db", async (req,res) => {
             })
             .exec()
         const users = await UserModel.find()
-            .select('-password -passwordResetTokenHash -passwordResetExpiresAt -mfa.codeHash')
+            .select(OWNER_USER_EXCLUDE)
             .populate("products savedProducts")
             .exec()
         const resp = {
             products: products,
             users: users
         }
-        console.log(1)
         res.json(resp)
     } catch(err) {
         console.error(err);
@@ -229,10 +237,10 @@ app.get("/products", async (req, res) => {
     }
 });
 
-app.get("/users", async (req, res) => {
+app.get("/users", requireAuth, requireAdmin, async (req, res) => {
     try {
         const users = await UserModel.find()
-            .select('-password -passwordResetTokenHash -passwordResetExpiresAt -mfa.codeHash')
+            .select(OWNER_USER_EXCLUDE)
             .populate("products savedProducts")
             .exec()
         res.json(users)
@@ -242,12 +250,18 @@ app.get("/users", async (req, res) => {
     }
 });
 
-app.get("/user/:id", async (req, res) => {
+app.get("/user/:id", optionalAuth, async (req, res) => {
     try {
-        let user = await UserModel.findById(req.params['id'])
-            .select('-password -passwordResetTokenHash -passwordResetExpiresAt -mfa.codeHash')
-            .populate("products savedProducts")
-            .lean();
+        const privileged = isSelf(req, req.params.id) || Boolean(req.auth?.isAdmin);
+        const user = privileged
+            ? await UserModel.findById(req.params['id'])
+                .select(OWNER_USER_EXCLUDE)
+                .populate("products savedProducts")
+                .lean()
+            : await UserModel.findById(req.params['id'])
+                .select(PUBLIC_USER_FIELDS)
+                .populate({ path: 'products', match: { status: 'active' } })
+                .lean();
         if (!user) return res.status(404).json({ error: 'User not found' });
         res.json(user);
     } catch (error) {
@@ -255,7 +269,7 @@ app.get("/user/:id", async (req, res) => {
     }
 });
 
-app.get("/user/:id/devices", async (req, res) => {
+app.get("/user/:id/devices", requireAuth, requireSelf(), async (req, res) => {
     try {
         const user = await UserModel.findById(req.params.id).select('knownDevices').lean();
         if (!user) return res.status(404).json({ error: 'User not found' });
@@ -265,7 +279,7 @@ app.get("/user/:id/devices", async (req, res) => {
     }
 });
 
-app.patch("/user/:id/devices/revoke", async (req, res) => {
+app.patch("/user/:id/devices/revoke", requireAuth, requireSelf(), async (req, res) => {
     try {
         const { fingerprint } = req.body || {};
         if (!fingerprint) return res.status(400).json({ error: 'Fingerprint is required' });
@@ -779,7 +793,7 @@ app.post("/categories", async (req, res) => {
     }
 });
 
-app.post("/user/:id/save-product", async (req, res) => {
+app.post("/user/:id/save-product", requireAuth, requireSelf(), async (req, res) => {
     try {
         const { productId } = req.body;
         await UserModel.findByIdAndUpdate(
@@ -792,7 +806,7 @@ app.post("/user/:id/save-product", async (req, res) => {
     }
 });
 
-app.post("/user/:id/unsave-product", async (req, res) => {
+app.post("/user/:id/unsave-product", requireAuth, requireSelf(), async (req, res) => {
     try {
         const { productId } = req.body;
         await UserModel.findByIdAndUpdate(
@@ -805,17 +819,23 @@ app.post("/user/:id/unsave-product", async (req, res) => {
     }
 });
 
-app.patch("/user/:id", async (req, res) => {
+app.patch("/user/:id", requireAuth, requireSelf(), async (req, res) => {
     try {
-        const updateData = req.body;
-        delete updateData.password;
-        delete updateData.isAdmin;
-        delete updateData.moderation;
+        // Allowlist: everything else (email, isAdmin, moderation, karma, badges,
+        // stripe, devices, reset/MFA state, ...) is server-managed.
+        const body = req.body || {};
+        const updateData = {};
+        for (const field of USER_EDITABLE_FIELDS) {
+            if (typeof body[field] === 'string') updateData[field] = body[field];
+        }
+        if (!Object.keys(updateData).length) {
+            return res.status(400).json({ error: 'No editable fields provided' });
+        }
         const user = await UserModel.findByIdAndUpdate(
             req.params.id,
             { $set: updateData },
             { new: true, runValidators: true }
-        ).populate("products savedProducts");
+        ).select(OWNER_USER_EXCLUDE).populate("products savedProducts");
         if (!user) return res.status(404).json({ error: 'User not found' });
         res.json(user);
     } catch (error) {
@@ -823,7 +843,7 @@ app.patch("/user/:id", async (req, res) => {
     }
 });
 
-app.get("/user/:id/saved-searches", async (req, res) => {
+app.get("/user/:id/saved-searches", requireAuth, requireSelf(), async (req, res) => {
     try {
         const user = await UserModel.findById(req.params.id).select('savedSearches').lean();
         if (!user) return res.status(404).json({ error: 'User not found' });
@@ -833,7 +853,7 @@ app.get("/user/:id/saved-searches", async (req, res) => {
     }
 });
 
-app.post("/user/:id/saved-searches", async (req, res) => {
+app.post("/user/:id/saved-searches", requireAuth, requireSelf(), async (req, res) => {
     try {
         const { name, query, filters } = req.body || {};
         if (!query && !filters) {
@@ -870,7 +890,7 @@ app.post("/user/:id/saved-searches", async (req, res) => {
     }
 });
 
-app.delete("/user/:id/saved-searches/:searchId", async (req, res) => {
+app.delete("/user/:id/saved-searches/:searchId", requireAuth, requireSelf(), async (req, res) => {
     try {
         const user = await UserModel.findById(req.params.id);
         if (!user) return res.status(404).json({ error: 'User not found' });
@@ -886,7 +906,7 @@ app.delete("/user/:id/saved-searches/:searchId", async (req, res) => {
     }
 });
 
-app.post("/user/:id/saved-searches/:searchId/run", async (req, res) => {
+app.post("/user/:id/saved-searches/:searchId/run", requireAuth, requireSelf(), async (req, res) => {
     try {
         await expireListings();
         const user = await UserModel.findById(req.params.id);
