@@ -28,6 +28,7 @@ const {
 } = require('./services/security');
 const { createManagedPaymentIntent, pauseSellerPayouts } = require('./services/stripe');
 const { signalHouse } = require('./services/signalhouse');
+const { deliverSecret } = require('./lib/secretDelivery');
 
 const express = require('express');
 const cors = require('cors');
@@ -85,6 +86,17 @@ mongoose.connect(mongoDB);
 const db = mongoose.connection;
 
 db.on('error', console.error.bind(console, 'MongoDB connection error:'));
+
+// MFA codes and reset tokens used to be stored as notifications. Purge any
+// that are still in the feed; they are now delivered out-of-band only.
+db.once('open', () => {
+    NotificationModel.deleteMany({
+        type: 'system',
+        title: { $in: ['Login verification code', 'Password reset requested'] }
+    }).then((result) => {
+        if (result.deletedCount) console.log(`Removed ${result.deletedCount} notifications containing one-time secrets.`);
+    }).catch((err) => console.error('Failed to purge secret notifications:', err.message));
+});
 
 function parseBoolean(value) {
     if (typeof value === 'boolean') return value;
@@ -329,12 +341,12 @@ app.post("/users/verify-login", async (req,res) => {
             if (!mfaChallengeId || !mfaCode) {
                 const challenge = createMfaChallenge(user, { reason: risk.geoShift ? 'geo_anomaly' : 'unrecognized_device' });
                 await user.save();
-                await NotificationModel.create({
-                    recipient: user._id,
-                    type: 'system',
-                    title: 'Login verification code',
-                    body: `Your verification code is ${challenge.code}.`,
-                    data: { challengeId: challenge.challengeId }
+                await deliverSecret({
+                    userId: String(user._id),
+                    email: user.email,
+                    kind: 'mfa_code',
+                    secret: challenge.code,
+                    expiresAt: challenge.expiresAt
                 });
                 return res.json({ mfaRequired: true, mfaChallengeId: challenge.challengeId });
             }

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import connectMongo from '../../../../lib/mongodb';
 import UserModel from '../../../../models/User';
-import NotificationModel from '../../../../models/Notification';
+import { deliverSecret } from '../../../../lib/secretDelivery';
 import { checkRateLimit, verifyCaptchaChallenge, safeHash } from '../../../../lib/security';
 
 export const runtime = 'nodejs';
@@ -36,19 +36,16 @@ export async function POST(req) {
   user.passwordResetExpiresAt = new Date(Date.now() + 30 * 60 * 1000);
   await user.save();
 
-  await NotificationModel.create({
-    recipient: user._id,
-    type: 'system',
-    title: 'Password reset requested',
-    body: `Use this token to reset your password: ${token}`,
-    data: { tokenExpiresAt: user.passwordResetExpiresAt }
+  // Out-of-band only: never store the token in notifications or echo it back.
+  await deliverSecret({
+    userId: String(user._id),
+    email: user.email,
+    kind: 'password_reset',
+    secret: token,
+    expiresAt: user.passwordResetExpiresAt
   });
 
-  return NextResponse.json({
-    success: true,
-    message: 'If the email exists, a reset link was sent.',
-    resetToken: process.env.NODE_ENV === 'production' ? undefined : token
-  });
+  return NextResponse.json({ success: true, message: 'If the email exists, a reset link was sent.' });
 }
 
 export async function PATCH(req) {

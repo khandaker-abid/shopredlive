@@ -14,6 +14,7 @@ import {
   verifyCaptchaChallenge
 } from '../../../../lib/security';
 import { issueSessionToken } from '../../../../lib/session';
+import { deliverSecret } from '../../../../lib/secretDelivery';
 
 export const runtime = 'nodejs';
 
@@ -100,12 +101,13 @@ export async function POST(req) {
       const challenge = createMfaChallenge(user, { reason: risk.geoShift ? 'geo_anomaly' : 'unrecognized_device' });
       await user.save();
 
-      await NotificationModel.create({
-        recipient: user._id,
-        type: 'system',
-        title: 'Login verification code',
-        body: `Your sign-in verification code is ${challenge.code}. It expires in 10 minutes.`,
-        data: { challengeId: challenge.challengeId, delivery: 'email' }
+      // Out-of-band only: the code must not land in the notification feed.
+      await deliverSecret({
+        userId: String(user._id),
+        email: user.email,
+        kind: 'mfa_code',
+        secret: challenge.code,
+        expiresAt: challenge.expiresAt
       });
 
       return NextResponse.json({
