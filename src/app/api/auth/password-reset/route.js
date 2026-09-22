@@ -64,7 +64,7 @@ export async function PATCH(req) {
   }
 
   await connectMongo();
-  const user = await UserModel.findOne({ email });
+  const user = await UserModel.findOne({ email }).select('+passwordResetTokenHash +passwordResetExpiresAt');
   if (!user || !user.passwordResetTokenHash || !user.passwordResetExpiresAt) {
     return NextResponse.json({ error: 'Reset token is invalid or expired' }, { status: 400 });
   }

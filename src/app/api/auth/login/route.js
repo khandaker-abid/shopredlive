@@ -59,7 +59,7 @@ export async function POST(req) {
 
   await connectMongo();
 
-  const user = await UserModel.findOne({ email });
+  const user = await UserModel.findOne({ email }).select('+password');
   if (!user) {
     return NextResponse.json({ validEmail: false, validPassword: false, error: 'Invalid credentials' }, { status: 401 });
   }

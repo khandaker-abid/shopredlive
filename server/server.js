@@ -312,7 +312,7 @@ app.post("/users/verify-login", async (req,res) => {
         }
 
         const { email, password, mfaCode, mfaChallengeId } = req.body;
-        const user = await UserModel.findOne({ email: String(email || '').trim().toLowerCase() }).exec();
+        const user = await UserModel.findOne({ email: String(email || '').trim().toLowerCase() }).select('+password').exec();
         if (!user) {
             return res.status(401).json({ validEmail: false, validPassword: false });
         }
@@ -392,7 +392,14 @@ app.post("/users/verify-login", async (req,res) => {
             });
         }
 
-        return res.json({ validEmail: true, validPassword: true, userId: user._id, user: (() => { const plain = user.toObject(); delete plain.password; return plain; })() });
+        return res.json({ validEmail: true, validPassword: true, userId: user._id, user: (() => {
+            const plain = user.toObject();
+            delete plain.password;
+            delete plain.passwordResetTokenHash;
+            delete plain.passwordResetExpiresAt;
+            delete plain.mfa;
+            return plain;
+        })() });
     } catch (error) {
         console.error(error);
         return res.status(500).json({ error: 'Login failed' });
@@ -502,11 +509,11 @@ app.get("/product/:id", async (req, res) => {
         const product = await ProductModel.findById(req.params.id)
             .populate({
                 path: 'seller',
-                select: 'name actualName profilePic email karma isVerifiedStudent responseTimeAvgMinutes responseTimeCount'
+                select: 'name actualName profilePic karma isVerifiedStudent responseTimeAvgMinutes responseTimeCount'
             })
             .populate({
                 path: 'buyer',
-                select: 'name actualName profilePic email'
+                select: 'name actualName profilePic'
             })
             .populate({
                 path: 'category',
@@ -592,7 +599,7 @@ app.patch("/product/:id", async (req, res) => {
             productId,
             { $set: updateData },
             { new: true, runValidators: true } // Return the updated document and run schema validation
-        ).populate('seller buyer');
+        ).populate('seller buyer', 'name actualName profilePic');
 
         if (!updatedProduct) {
             return res.status(404).json({ error: 'Product not found' });

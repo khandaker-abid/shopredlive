@@ -7,7 +7,7 @@ const UserSchema = new Schema(
   {
     name: { type: String, required: true, unique: true, trim: true },
     actualName: { type: String, required: true, trim: true },
-    password: { type: String, required: true },
+    password: { type: String, required: true, select: false },
     email: { type: String, required: true, unique: true, trim: true, lowercase: true },
     university: { type: String, trim: true, default: 'Stony Brook University' },
     campus: { type: String, trim: true },
@@ -47,11 +47,11 @@ const UserSchema = new Schema(
       lastSeenAt: { type: Date, default: Date.now },
       trusted: { type: Boolean, default: true }
     }],
-    passwordResetTokenHash: { type: String },
-    passwordResetExpiresAt: { type: Date },
+    passwordResetTokenHash: { type: String, select: false },
+    passwordResetExpiresAt: { type: Date, select: false },
     mfa: {
       activeChallengeId: { type: String },
-      codeHash: { type: String },
+      codeHash: { type: String, select: false },
       delivery: { type: String, enum: ['email', 'system'], default: 'email' },
       reason: { type: String, trim: true },
       expiresAt: { type: Date },
