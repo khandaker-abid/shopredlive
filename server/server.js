@@ -38,6 +38,37 @@ const PUBLIC_USER_FIELDS = 'name actualName profilePic karma isVerifiedStudent u
 const OWNER_USER_EXCLUDE = '-password -passwordResetTokenHash -passwordResetExpiresAt -mfa';
 // Profile fields a user may change on their own account.
 const USER_EDITABLE_FIELDS = ['actualName', 'campus', 'phone', 'profilePic'];
+// Listing fields a seller may change. Status, moderation, buyer, views,
+// expiry and bump time are managed by the server.
+const SELLER_EDITABLE_FIELDS = ['name', 'description', 'price', 'images', 'category', 'condition', 'tags', 'location', 'negotiable', 'allowsMeetup', 'allowsShipping'];
+const SELLER_SETTABLE_STATUSES = ['active', 'draft'];
+
+// Loads a product and checks the caller is its seller (or an admin).
+async function loadOwnedProduct(req, res) {
+    const product = await ProductModel.findById(req.params.id);
+    if (!product) {
+        res.status(404).json({ error: 'Product not found' });
+        return null;
+    }
+    if (String(product.seller) !== String(req.auth.userId) && !req.auth.isAdmin) {
+        res.status(403).json({ error: 'Only the seller can modify this listing' });
+        return null;
+    }
+    return product;
+}
+
+function isModerationRemoved(product) {
+    return product?.moderation?.status === 'removed' || product?.status === 'removed';
+}
+
+async function isRestrictedUser(userId) {
+    const user = await UserModel.findById(userId).select('moderation').lean();
+    if (!user) return true;
+    const moderation = user.moderation || {};
+    if (moderation.status === 'banned') return true;
+    if (moderation.status === 'suspended' && (!moderation.suspendedUntil || new Date(moderation.suspendedUntil).getTime() > Date.now())) return true;
+    return false;
+}
 
 const express = require('express');
 const cors = require('cors');
@@ -575,19 +606,31 @@ app.get("/products/related/:id", async (req, res) => {
 });
 
 // Update a product by ID
-app.patch("/product/:id", async (req, res) => {
+app.patch("/product/:id", requireAuth, async (req, res) => {
     try {
         const productId = req.params.id;
-        const updateData = req.body || {};
+        const body = req.body || {};
 
-        const existingProduct = await ProductModel.findById(productId).lean();
-        if (!existingProduct) {
-            return res.status(404).json({ error: 'Product not found' });
+        const owned = await loadOwnedProduct(req, res);
+        if (!owned) return;
+        const existingProduct = owned.toObject();
+        if (isModerationRemoved(existingProduct) && !req.auth.isAdmin) {
+            return res.status(403).json({ error: 'This listing was removed by a moderator' });
         }
 
-        delete updateData.seller;
-        delete updateData.buyer;
-        delete updateData.views;
+        const updateData = {};
+        for (const field of SELLER_EDITABLE_FIELDS) {
+            if (Object.prototype.hasOwnProperty.call(body, field)) updateData[field] = body[field];
+        }
+        if (body.status !== undefined) {
+            if (!SELLER_SETTABLE_STATUSES.includes(body.status)) {
+                return res.status(400).json({ error: 'Invalid listing status' });
+            }
+            if (['sold', 'reserved'].includes(existingProduct.status)) {
+                return res.status(400).json({ error: `Listing is ${existingProduct.status}` });
+            }
+            updateData.status = body.status;
+        }
 
         const nextPrice = typeof updateData.price === 'number' ? updateData.price : undefined;
         const priceDropped = typeof nextPrice === 'number' && nextPrice < Number(existingProduct.price || 0);
@@ -642,11 +685,14 @@ app.patch("/product/:id", async (req, res) => {
     }
 });
 
-app.post("/product/:id/renew", async (req, res) => {
+app.post("/product/:id/renew", requireAuth, async (req, res) => {
     try {
-        const product = await ProductModel.findById(req.params.id);
-        if (!product) return res.status(404).json({ error: 'Product not found' });
-        if (product.status === 'sold' || product.status === 'removed') {
+        const product = await loadOwnedProduct(req, res);
+        if (!product) return;
+        if (isModerationRemoved(product)) {
+            return res.status(403).json({ error: 'This listing was removed by a moderator' });
+        }
+        if (!['active', 'expired'].includes(product.status)) {
             return res.status(400).json({ error: 'Cannot renew a closed listing' });
         }
         product.status = 'active';
@@ -671,10 +717,10 @@ app.post("/product/:id/renew", async (req, res) => {
     }
 });
 
-app.post("/product/:id/bump", async (req, res) => {
+app.post("/product/:id/bump", requireAuth, async (req, res) => {
     try {
-        const product = await ProductModel.findById(req.params.id);
-        if (!product) return res.status(404).json({ error: 'Product not found' });
+        const product = await loadOwnedProduct(req, res);
+        if (!product) return;
         if (product.status !== 'active') {
             return res.status(400).json({ error: 'Only active listings can be bumped' });
         }
@@ -697,9 +743,11 @@ app.post("/product/:id/bump", async (req, res) => {
 });
 
 // Delete a product by ID
-app.delete("/product/:id", async (req, res) => {
+app.delete("/product/:id", requireAuth, async (req, res) => {
     try {
         const productId = req.params.id;
+        const owned = await loadOwnedProduct(req, res);
+        if (!owned) return;
 
         const deletedProduct = await ProductModel.findByIdAndDelete(productId);
 
@@ -720,13 +768,19 @@ app.delete("/product/:id", async (req, res) => {
     }
 });
 
-app.post("/newProduct", async (req, res) => {
-    const { product } = req.body;
-    console.log(product);
+app.post("/newProduct", requireAuth, async (req, res) => {
+  try {
+    const product = req.body?.product || {};
 
     // Validate required fields
     if (!product.name || !product.description || typeof product.price === 'undefined' || product.price === null) {
         return res.status(400).json({ error: 'Name, description, and price are required' });
+    }
+
+    // The seller is always the caller; body seller/buyer/views/expiresAt are ignored.
+    const sellerId = req.auth.userId;
+    if (await isRestrictedUser(sellerId)) {
+        return res.status(403).json({ error: 'Your account cannot create listings right now' });
     }
 
     let newProduct = new ProductModel({
@@ -734,27 +788,31 @@ app.post("/newProduct", async (req, res) => {
         description: product.description,
         price: product.price,
         currency: product.currency || 'USD',
-        seller: product.seller,
-        buyer: product.buyer || null,
+        seller: sellerId,
+        buyer: null,
         images: product.images || [],
         category: product.category || null,
         condition: product.condition || 'good',
         tags: product.tags || [],
         location: product.location || { campus: '', area: '' },
-        status: product.status || 'active',
+        status: product.status === 'draft' ? 'draft' : 'active',
         negotiable: typeof product.negotiable === 'boolean' ? product.negotiable : true,
         allowsMeetup: typeof product.allowsMeetup === 'boolean' ? product.allowsMeetup : true,
         allowsShipping: typeof product.allowsShipping === 'boolean' ? product.allowsShipping : false,
-        views: product.views || 0,
-        expiresAt: product.expiresAt ? new Date(product.expiresAt) : computeExpiresAt(),
+        views: 0,
+        expiresAt: computeExpiresAt(),
         bumpedAt: new Date()
     });
 
     const savedProduct = await newProduct.save();
 
-    await UserModel.updateOne({_id: product.seller}, {$push: {'products': savedProduct._id}});
+    await UserModel.updateOne({_id: sellerId}, {$push: {'products': savedProduct._id}});
 
     res.json(savedProduct)
+  } catch (error) {
+    console.error('Error creating product:', error);
+    res.status(error.name === 'ValidationError' ? 400 : 500).json({ error: 'Failed to create product' });
+  }
 });
 
 app.post("/product/:id/view", async (req, res) => {
