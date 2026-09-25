@@ -847,7 +847,7 @@ app.get("/categories", async (req, res) => {
     }
 });
 
-app.post("/categories", async (req, res) => {
+app.post("/categories", requireAuth, requireAdmin, async (req, res) => {
     try {
         const { name } = req.body;
         const category = new CategoryModel({ name });
@@ -1518,7 +1518,7 @@ app.post("/reviews", async (req, res) => {
     }
 });
 
-app.get("/reports", async (req, res) => {
+app.get("/reports", requireAuth, requireAdmin, async (req, res) => {
     try {
         const status = req.query.status;
         const page = parseInt(req.query.page) || 1;
@@ -1548,11 +1548,19 @@ app.get("/reports", async (req, res) => {
     }
 });
 
-app.post("/reports", async (req, res) => {
+app.post("/reports", requireAuth, async (req, res) => {
     try {
-        const { reporterId, targetUserId, targetProductId, reason, details } = req.body;
+        const rate = checkRateLimit({ req, name: `report-create:${req.auth.userId}`, windowMs: 60 * 60 * 1000, max: 20 });
+        if (!rate.allowed) {
+            return res.status(429).json({ error: 'Too many reports. Try again later.' });
+        }
+        // Reporter is always the caller; body reporterId is ignored.
+        const { targetUserId, targetProductId, reason, details } = req.body || {};
+        if (!targetUserId && !targetProductId) {
+            return res.status(400).json({ error: 'A target user or listing is required' });
+        }
         const report = new ReportModel({
-            reporter: reporterId,
+            reporter: req.auth.userId,
             targetUser: targetUserId,
             targetProduct: targetProductId,
             reason,
@@ -1565,9 +1573,10 @@ app.post("/reports", async (req, res) => {
     }
 });
 
-app.patch("/reports/:id", async (req, res) => {
+app.patch("/reports/:id", requireAuth, requireAdmin, async (req, res) => {
     try {
-        const { status, note, moderator } = req.body || {};
+        const { status, note } = req.body || {};
+        const moderator = req.admin.actualName || req.admin.name || String(req.auth.userId);
         const updates = {};
         const allowedStatuses = ['open', 'reviewing', 'resolved', 'dismissed'];
         if (status && allowedStatuses.includes(status)) {
@@ -1582,7 +1591,7 @@ app.patch("/reports/:id", async (req, res) => {
             updateOps.$push = {
                 moderatorNotes: {
                     note,
-                    createdBy: moderator || 'system'
+                    createdBy: moderator
                 }
             };
         }
@@ -1599,17 +1608,16 @@ app.patch("/reports/:id", async (req, res) => {
     }
 });
 
-app.post("/reports/:id/action", async (req, res) => {
+app.post("/reports/:id/action", requireAuth, requireAdmin, async (req, res) => {
     try {
-        const { actorId, action, note, suspensionDays } = req.body || {};
-        if (!actorId || !action) {
-            return res.status(400).json({ error: 'actorId and action are required' });
+        // The acting admin comes from the session (requireAdmin); body actorId is ignored.
+        const { action, note } = req.body || {};
+        if (!action) {
+            return res.status(400).json({ error: 'action is required' });
         }
-
-        const actor = await UserModel.findById(actorId).select('isAdmin name actualName').lean();
-        if (!actor || !actor.isAdmin) {
-            return res.status(403).json({ error: 'Admin access required' });
-        }
+        const actorId = req.auth.userId;
+        const actor = req.admin;
+        const suspensionDays = Math.min(365, Math.max(1, Math.floor(Number(req.body?.suspensionDays)) || 7));
 
         const report = await ReportModel.findById(req.params.id)
             .populate('reporter', 'name actualName email')
@@ -1652,7 +1660,7 @@ app.post("/reports/:id/action", async (req, res) => {
         } else if (action === 'suspend_user') {
             if (!report.targetUser) return res.status(400).json({ error: 'No target user on report' });
             nextStatus = 'resolved';
-            const days = Math.max(1, Number(suspensionDays) || 7);
+            const days = suspensionDays;
             const suspendedUntil = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
             await UserModel.findByIdAndUpdate(
                 report.targetUser._id,
@@ -1740,7 +1748,7 @@ app.post("/reports/:id/action", async (req, res) => {
             note: note || '',
             createdAt: now,
             createdBy: actor.actualName || actor.name || String(actorId),
-            metadata: action === 'suspend_user' ? { suspensionDays: suspensionDays || 7 } : undefined
+            metadata: action === 'suspend_user' ? { suspensionDays } : undefined
         });
 
         if (note) {
