@@ -1488,18 +1488,34 @@ app.get("/reviews/user/:userId", async (req, res) => {
     }
 });
 
-app.post("/reviews", async (req, res) => {
+app.post("/reviews", requireAuth, async (req, res) => {
     try {
-        const { reviewerId, revieweeId, orderId, rating, comment } = req.body;
-        if (orderId) {
-            const existingReview = await ReviewModel.findOne({ reviewer: reviewerId, order: orderId });
-            if (existingReview) {
-                return res.status(400).json({ error: 'Review already submitted for this order' });
-            }
-            const order = await OrderModel.findById(orderId).lean();
-            if (order && order.status !== 'completed') {
-                return res.status(400).json({ error: 'Reviews are only allowed after completion' });
-            }
+        // Reviewer comes from the session and the reviewee is the other party
+        // on a completed order; body reviewerId/revieweeId are ignored.
+        const { orderId, comment } = req.body || {};
+        const rating = Number(req.body?.rating);
+        if (!orderId) {
+            return res.status(400).json({ error: 'orderId is required' });
+        }
+        if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+            return res.status(400).json({ error: 'Rating must be an integer from 1 to 5' });
+        }
+        const order = await OrderModel.findById(orderId).lean();
+        if (!order) return res.status(404).json({ error: 'Order not found' });
+        if (order.status !== 'completed') {
+            return res.status(400).json({ error: 'Reviews are only allowed after completion' });
+        }
+        const reviewerId = String(req.auth.userId);
+        const buyerId = String(order.buyer);
+        const sellerId = String(order.seller);
+        if (reviewerId !== buyerId && reviewerId !== sellerId) {
+            return res.status(403).json({ error: 'Only order participants can leave a review' });
+        }
+        const revieweeId = reviewerId === buyerId ? sellerId : buyerId;
+
+        const existingReview = await ReviewModel.findOne({ reviewer: reviewerId, order: orderId });
+        if (existingReview) {
+            return res.status(400).json({ error: 'Review already submitted for this order' });
         }
         const review = new ReviewModel({
             reviewer: reviewerId,
@@ -1508,7 +1524,14 @@ app.post("/reviews", async (req, res) => {
             rating,
             comment
         });
-        await review.save();
+        try {
+            await review.save();
+        } catch (saveError) {
+            if (saveError.code === 11000) {
+                return res.status(400).json({ error: 'Review already submitted for this order' });
+            }
+            throw saveError;
+        }
         const karmaChange = rating >= 4 ? 10 : rating >= 3 ? 0 : -10;
         await UserModel.findByIdAndUpdate(revieweeId, { $inc: { karma: karmaChange } });
         await review.populate('reviewer', 'name actualName profilePic');

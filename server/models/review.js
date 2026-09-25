@@ -13,6 +13,9 @@ var ReviewSchema = new Schema(
     }, { timestamps: true }
 );
 
+// One review per reviewer per order (enforced in the DB as well as the route).
+ReviewSchema.index({ reviewer: 1, order: 1 }, { unique: true, partialFilterExpression: { order: { $type: 'objectId' } } });
+
 ReviewSchema
 .virtual('url')
 .get(function () {
