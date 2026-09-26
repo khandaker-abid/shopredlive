@@ -61,6 +61,21 @@ function isModerationRemoved(product) {
     return product?.moderation?.status === 'removed' || product?.status === 'removed';
 }
 
+// Loads a conversation and checks the caller is one of its participants.
+async function loadParticipantConversation(req, res) {
+    const conversation = await ConversationModel.findById(req.params.id);
+    if (!conversation) {
+        res.status(404).json({ error: 'Conversation not found' });
+        return null;
+    }
+    const me = String(req.auth.userId);
+    if (!conversation.participants.some((p) => String(p) === me)) {
+        res.status(403).json({ error: 'Not a participant in this conversation' });
+        return null;
+    }
+    return conversation;
+}
+
 async function isRestrictedUser(userId) {
     const user = await UserModel.findById(userId).select('moderation').lean();
     if (!user) return true;
@@ -1021,7 +1036,7 @@ app.post("/user/:id/saved-searches/:searchId/run", requireAuth, requireSelf(), a
     }
 });
 
-app.get("/conversations/:userId", async (req, res) => {
+app.get("/conversations/:userId", requireAuth, requireSelf('userId'), async (req, res) => {
     try {
         const conversations = await ConversationModel.find({
             participants: req.params.userId
@@ -1036,9 +1051,20 @@ app.get("/conversations/:userId", async (req, res) => {
     }
 });
 
-app.post("/conversations", async (req, res) => {
+app.post("/conversations", requireAuth, async (req, res) => {
     try {
-        const { participants, productId } = req.body;
+        // Conversations are always between the caller and the listing's seller;
+        // body participants are ignored.
+        const { productId } = req.body || {};
+        if (!productId) return res.status(400).json({ error: 'productId is required' });
+        const product = await ProductModel.findById(productId).select('seller').lean();
+        if (!product) return res.status(404).json({ error: 'Product not found' });
+        const me = String(req.auth.userId);
+        const sellerId = String(product.seller);
+        if (me === sellerId) {
+            return res.status(400).json({ error: 'Cannot start a conversation with yourself' });
+        }
+        const participants = [me, sellerId];
         let conversation = await ConversationModel.findOne({
             participants: { $all: participants, $size: participants.length },
             product: productId
@@ -1064,15 +1090,17 @@ app.post("/conversations", async (req, res) => {
     }
 });
 
-app.get("/conversation/:id/messages", async (req, res) => {
+app.get("/conversation/:id/messages", requireAuth, async (req, res) => {
     try {
-        const { limit = 50, before } = req.query;
+        if (!(await loadParticipantConversation(req, res))) return;
+        const { before } = req.query;
+        const limit = Math.min(200, Math.max(1, parseInt(req.query.limit) || 50));
         const query = { conversation: req.params.id };
         if (before) query.createdAt = { $lt: new Date(before) };
         const messages = await MessageModel.find(query)
             .populate('sender', 'name actualName profilePic')
             .sort({ createdAt: -1 })
-            .limit(parseInt(limit))
+            .limit(limit)
             .lean();
         res.json(messages.reverse());
     } catch (error) {
@@ -1080,9 +1108,13 @@ app.get("/conversation/:id/messages", async (req, res) => {
     }
 });
 
-app.post("/conversation/:id/messages", async (req, res) => {
+app.post("/conversation/:id/messages", requireAuth, async (req, res) => {
     try {
-        const { senderId, body } = req.body;
+        if (!(await loadParticipantConversation(req, res))) return;
+        // Sender is the caller; body senderId is ignored.
+        const senderId = String(req.auth.userId);
+        const body = typeof req.body?.body === 'string' ? req.body.body : '';
+        if (!body.trim()) return res.status(400).json({ error: 'Message body is required' });
         const message = new MessageModel({
             conversation: req.params.id,
             sender: senderId,
@@ -1140,9 +1172,10 @@ app.post("/conversation/:id/messages", async (req, res) => {
     }
 });
 
-app.post("/conversation/:id/read", async (req, res) => {
+app.post("/conversation/:id/read", requireAuth, async (req, res) => {
     try {
-        const { userId } = req.body;
+        if (!(await loadParticipantConversation(req, res))) return;
+        const userId = String(req.auth.userId);
         await MessageModel.updateMany(
             { conversation: req.params.id, readBy: { $ne: userId } },
             { $addToSet: { readBy: userId } }
@@ -1441,7 +1474,7 @@ app.post("/orders/:id/contact-share", async (req, res) => {
     }
 });
 
-app.get("/notifications/:userId", async (req, res) => {
+app.get("/notifications/:userId", requireAuth, requireSelf('userId'), async (req, res) => {
     try {
         const notifications = await NotificationModel.find({ recipient: req.params.userId })
             .sort({ createdAt: -1 })
@@ -1453,18 +1486,22 @@ app.get("/notifications/:userId", async (req, res) => {
     }
 });
 
-app.patch("/notifications/:id/read", async (req, res) => {
+app.patch("/notifications/:id/read", requireAuth, async (req, res) => {
     try {
-        await NotificationModel.findByIdAndUpdate(req.params.id, { readAt: new Date() });
+        const result = await NotificationModel.updateOne(
+            { _id: req.params.id, recipient: req.auth.userId },
+            { readAt: new Date() }
+        );
+        if (!result.matchedCount) return res.status(404).json({ error: 'Notification not found' });
         res.json({ success: true });
     } catch (error) {
         res.status(500).json({ error: 'Failed to mark notification as read' });
     }
 });
 
-app.post("/notifications/read-all", async (req, res) => {
+app.post("/notifications/read-all", requireAuth, async (req, res) => {
     try {
-        const { userId } = req.body;
+        const userId = req.auth.userId;
         await NotificationModel.updateMany(
             { recipient: userId, readAt: null },
             { readAt: new Date() }
