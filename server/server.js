@@ -76,6 +76,24 @@ async function loadParticipantConversation(req, res) {
     return conversation;
 }
 
+// Order status changes a participant may make through PATCH /orders/:id.
+// completed/refunded for paid flows are left to payment webhooks and admins.
+const ORDER_TRANSITIONS = {
+    pending_payment: { buyer: ['cancelled'], seller: ['cancelled'] },
+    pending_shipment: { buyer: ['cancelled'], seller: ['shipped', 'cancelled'] },
+    pending_meetup: { buyer: ['completed', 'disputed', 'cancelled'], seller: ['cancelled'] },
+    shipped: { buyer: ['delivered', 'disputed'], seller: [] },
+    delivered: { buyer: ['completed', 'disputed'], seller: [] }
+};
+const MEETUP_SCHEDULABLE_STATUSES = ['pending_payment', 'pending_shipment', 'pending_meetup'];
+
+function orderRole(order, userId) {
+    const me = String(userId);
+    if (String(order.buyer?._id || order.buyer) === me) return 'buyer';
+    if (String(order.seller?._id || order.seller) === me) return 'seller';
+    return null;
+}
+
 async function isRestrictedUser(userId) {
     const user = await UserModel.findById(userId).select('moderation').lean();
     if (!user) return true;
@@ -1186,7 +1204,7 @@ app.post("/conversation/:id/read", requireAuth, async (req, res) => {
     }
 });
 
-app.get("/offers/user/:userId", async (req, res) => {
+app.get("/offers/user/:userId", requireAuth, requireSelf('userId'), async (req, res) => {
     try {
         await OfferModel.updateMany(
             { status: 'pending', expiresAt: { $lte: new Date() } },
@@ -1206,9 +1224,11 @@ app.get("/offers/user/:userId", async (req, res) => {
     }
 });
 
-app.post("/offers", async (req, res) => {
+app.post("/offers", requireAuth, async (req, res) => {
     try {
-        const { productId, buyerId, amount, message } = req.body;
+        // Buyer is the caller; body buyerId is ignored.
+        const { productId, amount, message } = req.body || {};
+        const buyerId = String(req.auth.userId);
         const numericAmount = Number(amount);
         if (!productId || !buyerId || Number.isNaN(numericAmount) || numericAmount <= 0) {
             return res.status(400).json({ error: 'Invalid offer details' });
@@ -1252,9 +1272,11 @@ app.post("/offers", async (req, res) => {
     }
 });
 
-app.patch("/offers/:id", async (req, res) => {
+app.patch("/offers/:id", requireAuth, async (req, res) => {
     try {
-        const { status, actorId } = req.body;
+        // Actor is the caller; body actorId is ignored.
+        const { status } = req.body || {};
+        const actorId = String(req.auth.userId);
         const allowed = ['accepted', 'declined', 'withdrawn'];
         if (!allowed.includes(status)) {
             return res.status(400).json({ error: 'Invalid offer status' });
@@ -1327,7 +1349,7 @@ app.patch("/offers/:id", async (req, res) => {
     }
 });
 
-app.get("/orders/user/:userId", async (req, res) => {
+app.get("/orders/user/:userId", requireAuth, requireSelf('userId'), async (req, res) => {
     try {
         const orders = await OrderModel.find({
             $or: [{ buyer: req.params.userId }, { seller: req.params.userId }]
@@ -1343,21 +1365,27 @@ app.get("/orders/user/:userId", async (req, res) => {
     }
 });
 
-app.patch("/orders/:id", async (req, res) => {
+app.patch("/orders/:id", requireAuth, async (req, res) => {
     try {
         const updateData = req.body || {};
-        const actorId = updateData.actorId;
-        delete updateData.actorId;
+        const actorId = String(req.auth.userId);
 
+        // Contact details are only shared through /orders/:id/contact-share.
         const order = await OrderModel.findById(req.params.id)
             .populate('product', 'name images price')
-            .populate('buyer', 'name actualName profilePic email phone')
-            .populate('seller', 'name actualName profilePic email phone');
+            .populate('buyer', 'name actualName profilePic')
+            .populate('seller', 'name actualName profilePic');
 
         if (!order) return res.status(404).json({ error: 'Order not found' });
 
+        const role = orderRole(order, actorId);
+        if (!role) return res.status(403).json({ error: 'Only order participants can update this order' });
+
         const previousStatus = order.status;
         if (updateData.meetup) {
+            if (!MEETUP_SCHEDULABLE_STATUSES.includes(order.status)) {
+                return res.status(400).json({ error: `Cannot schedule a meetup for an order that is ${order.status}` });
+            }
             order.meetup = {
                 time: updateData.meetup.time ? new Date(updateData.meetup.time) : order.meetup?.time,
                 campus: updateData.meetup.campus || order.meetup?.campus,
@@ -1367,17 +1395,17 @@ app.patch("/orders/:id", async (req, res) => {
             order.status = 'pending_meetup';
         }
 
-        if (updateData.status) {
+        if (updateData.status && updateData.status !== order.status) {
+            const allowed = ORDER_TRANSITIONS[order.status]?.[role] || [];
+            if (!allowed.includes(updateData.status)) {
+                return res.status(403).json({ error: `As the ${role} you cannot move this order from ${order.status} to ${updateData.status}` });
+            }
             order.status = updateData.status;
         }
 
         await order.save();
 
-        const counterpartId = actorId
-            ? (String(actorId) === String(order.buyer?._id)
-                ? order.seller?._id
-                : order.buyer?._id)
-            : null;
+        const counterpartId = role === 'buyer' ? order.seller?._id : order.buyer?._id;
 
         if (updateData.meetup && counterpartId) {
             await NotificationModel.create({
@@ -1399,14 +1427,16 @@ app.patch("/orders/:id", async (req, res) => {
             });
         }
 
-        if (order.status === 'completed') {
+        const statusChanged = previousStatus !== order.status;
+
+        if (statusChanged && order.status === 'completed') {
             await ProductModel.findByIdAndUpdate(order.product._id, {
                 status: 'sold',
                 buyer: order.buyer._id
             });
         }
 
-        if (order.status === 'disputed' || order.status === 'refunded') {
+        if (statusChanged && (order.status === 'disputed' || order.status === 'refunded')) {
             await pauseSellerPayouts(UserModel, order.seller, order.status === 'refunded' ? 'refund_requested' : 'order_disputed', 14);
             await NotificationModel.create({
                 recipient: order.seller._id,
@@ -1423,15 +1453,15 @@ app.patch("/orders/:id", async (req, res) => {
     }
 });
 
-app.post("/orders/:id/contact-share", async (req, res) => {
+app.post("/orders/:id/contact-share", requireAuth, async (req, res) => {
     try {
-        const { actorId } = req.body || {};
+        // Actor is the caller; body actorId is ignored.
+        const actorId = String(req.auth.userId);
         const order = await OrderModel.findById(req.params.id)
             .populate('buyer', 'email phone actualName')
             .populate('seller', 'email phone actualName');
 
         if (!order) return res.status(404).json({ error: 'Order not found' });
-        if (!actorId) return res.status(400).json({ error: 'Actor is required' });
 
         if (!order.contactExchange) {
             order.contactExchange = {};
