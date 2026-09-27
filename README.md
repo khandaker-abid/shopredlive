@@ -82,6 +82,13 @@ AUTH_SECRET=replace_with_openssl_rand_hex_32
 
 ## API Endpoints
 
+Except for public reads (product browsing and search, `GET /product/:id`, public
+`GET /user/:id`, categories, reviews), Express endpoints require
+`Authorization: Bearer <token>` using the session token returned by
+`/api/auth/login` or `/api/auth/register`. The acting user always comes from
+the token; `actorId`, `senderId`, `buyerId`, `reviewerId`, `reporterId` and
+`seller` fields in request bodies are ignored.
+
 ### Products
 - `GET /products` - List all products
 - `GET /products/search` - Search with filters (q, category, condition, minPrice, maxPrice, sort)
@@ -96,8 +103,8 @@ AUTH_SECRET=replace_with_openssl_rand_hex_32
 - `PATCH /user/:id` - Update profile
 - `POST /user/:id/save-product` - Save a product
 - `POST /user/:id/unsave-product` - Unsave a product
-- `POST /register` - Register new user
-- `POST /users/verify-login` - Verify login credentials
+- `POST /register` - Retired (410); use `POST /api/auth/register`
+- `POST /users/verify-login` - Retired (410); use `POST /api/auth/login`
 
 ### Messaging
 - `GET /conversations/:userId` - Get user's conversations

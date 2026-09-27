@@ -17,10 +17,6 @@ const {
     buildDeviceFingerprint,
     deriveGeoFromIp,
     getRequestIp,
-    loginRiskSummary,
-    updateKnownDevice,
-    createMfaChallenge,
-    verifyMfaChallenge,
     checkTransactionVelocity,
     detectTriangulationFraud,
     placeSellerPayoutHold,
@@ -28,7 +24,6 @@ const {
 } = require('./services/security');
 const { createManagedPaymentIntent, pauseSellerPayouts } = require('./services/stripe');
 const { signalHouse } = require('./services/signalhouse');
-const { deliverSecret } = require('./lib/secretDelivery');
 const { requireAuth, optionalAuth, requireSelf, createRequireAdmin, isSelf } = require('./middleware/auth');
 const requireAdmin = createRequireAdmin(UserModel);
 
@@ -136,7 +131,6 @@ const upload = multer({
 
 const app = express();
 const port = 8000;
-const bcrypt = require('bcrypt')
 const LISTING_DURATION_DAYS = Number(process.env.LISTING_DURATION_DAYS || 30);
 const LISTING_BUMP_COOLDOWN_HOURS = Number(process.env.LISTING_BUMP_COOLDOWN_HOURS || 24);
 
@@ -226,11 +220,6 @@ function buildProductSearchQuery(params) {
     return query;
 }
 
-async function encrypt(password) { //uses bcrypt and salt
-    const salt = await bcrypt.genSalt(10);
-    const hash = await bcrypt.hash(password, salt);
-    return hash;
-}
 
 //all 
 
@@ -368,107 +357,13 @@ app.get("/users/verify", async (req,res) => {
     return res.json({ans:true})
 })
 
-app.post("/users/verify-login", async (req,res) => {
-    try {
-        const rate = checkRateLimit({ req, name: 'backend-login', windowMs: 15 * 60 * 1000, max: 8 });
-        if (!rate.allowed) {
-            return res.status(429).json({ error: 'Too many login attempts. Try again later.' });
-        }
-
-        const { email, password, mfaCode, mfaChallengeId } = req.body;
-        const user = await UserModel.findOne({ email: String(email || '').trim().toLowerCase() }).select('+password').exec();
-        if (!user) {
-            return res.status(401).json({ validEmail: false, validPassword: false });
-        }
-
-        if (user.isLocked()) {
-            return res.status(423).json({ error: 'Account locked', lockedUntil: user.lockUntil });
-        }
-
-        const match = await bcrypt.compare(password, user.password);
-        if (!match) {
-            user.failedLoginAttempts = (user.failedLoginAttempts || 0) + 1;
-            if (user.failedLoginAttempts >= 5) {
-                user.lockUntil = new Date(Date.now() + 30 * 60 * 1000);
-            }
-            await user.save();
-            return res.status(401).json({ validEmail: true, validPassword: false });
-        }
-
-        const moderation = user.moderation || {};
-        if (moderation.status === 'banned') {
-            return res.status(403).json({ error: 'Account banned' });
-        }
-        if (moderation.status === 'suspended') {
-            if (!moderation.suspendedUntil || moderation.suspendedUntil.getTime() > Date.now()) {
-                return res.status(403).json({
-                    error: 'Account suspended',
-                    suspendedUntil: moderation.suspendedUntil
-                });
-            }
-        }
-
-        const ip = getRequestIp(req);
-        const deviceFingerprint = buildDeviceFingerprint(req);
-        const geo = deriveGeoFromIp(ip);
-        const risk = loginRiskSummary(user, { ip, geo, deviceFingerprint });
-        const deviceIsKnown = Array.isArray(user.knownDevices)
-            && user.knownDevices.some((device) => device.fingerprint === deviceFingerprint && device.trusted !== false);
-
-        if (risk.requireMfa) {
-            if (!mfaChallengeId || !mfaCode) {
-                const challenge = createMfaChallenge(user, { reason: risk.geoShift ? 'geo_anomaly' : 'unrecognized_device' });
-                await user.save();
-                await deliverSecret({
-                    userId: String(user._id),
-                    email: user.email,
-                    kind: 'mfa_code',
-                    secret: challenge.code,
-                    expiresAt: challenge.expiresAt
-                });
-                return res.json({ mfaRequired: true, mfaChallengeId: challenge.challengeId });
-            }
-
-            const mfaCheck = verifyMfaChallenge(user, mfaChallengeId, mfaCode);
-            if (!mfaCheck.valid) {
-                return res.status(401).json({ mfaRequired: true, error: 'Invalid MFA code' });
-            }
-        }
-
-        user.failedLoginAttempts = 0;
-        user.lockUntil = null;
-        updateKnownDevice(user, {
-            deviceFingerprint,
-            ip,
-            geo,
-            userAgent: req.headers['user-agent'] || '',
-            deviceLabel: req.headers['sec-ch-ua-platform'] || 'Browser'
-        });
-        await user.save();
-
-        if (!deviceIsKnown) {
-            await NotificationModel.create({
-                recipient: user._id,
-                type: 'system',
-                title: 'New device sign-in detected',
-                body: `We noticed a sign-in from a new device (${req.headers['sec-ch-ua-platform'] || 'Browser'}).`,
-                data: { ip, geo }
-            });
-        }
-
-        return res.json({ validEmail: true, validPassword: true, userId: user._id, user: (() => {
-            const plain = user.toObject();
-            delete plain.password;
-            delete plain.passwordResetTokenHash;
-            delete plain.passwordResetExpiresAt;
-            delete plain.mfa;
-            return plain;
-        })() });
-    } catch (error) {
-        console.error(error);
-        return res.status(500).json({ error: 'Login failed' });
-    }
-})
+// Legacy login. Sign-in goes through the Next route /api/auth/login, which
+// enforces the CAPTCHA, lockout, device and MFA checks and issues the session
+// token Express now requires. Keeping a second, weaker login path here let
+// callers skip the CAPTCHA and lock accounts without one.
+app.post("/users/verify-login", (req, res) => {
+    res.status(410).json({ error: 'This endpoint has been retired. Use POST /api/auth/login.' });
+});
 
 // extra post methods from my previous code files for other assignments in case I can restructure them for later in development
 
@@ -525,47 +420,11 @@ app.get("/home/old", async (req, res) => {
     res.send(products);
 });
 //end home page
-function isSbuEmail(email) {
-    return email.toLowerCase().endsWith('@stonybrook.edu') ||
-           email.toLowerCase().endsWith('.stonybrook.edu');
-}
 
-app.post('/register', async (req, res) => {
-    try {
-        const { first, last, username, email, password, img } = req.body;
-        const isVerified = isSbuEmail(email);
-        const hashword = await encrypt(password);
-        const user = new UserModel({
-            name: username,
-            actualName: first + ' ' + last,
-            email: email,
-            password: hashword,
-            university: 'Stony Brook University',
-            isAdmin: false,
-            karma: 100,
-            products: [],
-            savedProducts: [],
-            profilePic: img,
-            isVerifiedStudent: isVerified,
-            lastLoginIp: getRequestIp(req),
-            lastLoginGeo: deriveGeoFromIp(getRequestIp(req)),
-            knownDevices: [{
-                fingerprint: buildDeviceFingerprint(req),
-                label: req.headers['sec-ch-ua-platform'] || 'Browser',
-                userAgent: req.headers['user-agent'] || '',
-                ip: getRequestIp(req),
-                geo: deriveGeoFromIp(getRequestIp(req))
-            }]
-        });
-        await user.save();
-        res.json({ success: true, isVerifiedStudent: isVerified, userId: user._id });
-    } catch (error) {
-        console.error("User cannot be registered", error);
-        if (error.code === 11000) {
-            return res.status(400).json({ error: 'Email or username already exists' });
-        }
-        res.status(500).json({ error: 'Registration failed' });
-    }
+// Legacy registration. Sign-up goes through /api/auth/register, which applies
+// the rate limit, CAPTCHA and email verification this route skipped.
+app.post('/register', (req, res) => {
+    res.status(410).json({ error: 'This endpoint has been retired. Use POST /api/auth/register.' });
 });
 
 app.get("/product/:id", async (req, res) => {
