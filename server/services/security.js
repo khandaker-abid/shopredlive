@@ -9,10 +9,15 @@ function safeHash(value) {
 }
 
 function getRequestIp(req) {
-    const forwarded = req?.headers?.['x-forwarded-for'];
+    // Same trusted-hop rule as src/lib/security.js (TRUSTED_PROXY_HOPS, default 1).
+    const configuredHops = Number(process.env.TRUSTED_PROXY_HOPS ?? 1);
+    const hops = Number.isInteger(configuredHops) && configuredHops >= 0 ? configuredHops : 1;
+    const forwarded = hops > 0 ? req?.headers?.['x-forwarded-for'] : null;
     if (forwarded) {
-        const candidate = Array.isArray(forwarded) ? forwarded[0] : String(forwarded).split(',')[0];
-        if (candidate) return candidate.trim();
+        const entries = (Array.isArray(forwarded) ? forwarded.join(',') : String(forwarded))
+            .split(',').map((entry) => entry.trim()).filter(Boolean);
+        const candidate = entries[Math.max(0, entries.length - hops)];
+        if (candidate) return candidate;
     }
 
     return req?.ip || req?.socket?.remoteAddress || '0.0.0.0';
@@ -150,7 +155,7 @@ function loginRiskSummary(user, context) {
 
 function createMfaChallenge(user, context) {
     const challengeId = crypto.randomUUID();
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const code = String(crypto.randomInt(100000, 1000000));
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
     const codeHash = safeHash(`${challengeId}:${code}`);
 

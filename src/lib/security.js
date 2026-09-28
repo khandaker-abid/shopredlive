@@ -8,11 +8,24 @@ export function safeHash(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
 }
 
+export const MFA_MAX_ATTEMPTS = 5;
+
+// Number of reverse proxies in front of the app that append to
+// X-Forwarded-For (Vercel/Railway: 1). The client address is the entry that
+// many hops from the right; anything further left is client-controlled.
+// Set TRUSTED_PROXY_HOPS=0 to ignore X-Forwarded-For entirely.
+function trustedProxyHops() {
+  const hops = Number(process.env.TRUSTED_PROXY_HOPS ?? 1);
+  return Number.isInteger(hops) && hops >= 0 ? hops : 1;
+}
+
 export function getRequestIp(req) {
-  const forwarded = req?.headers?.get?.('x-forwarded-for');
+  const hops = trustedProxyHops();
+  const forwarded = hops > 0 ? req?.headers?.get?.('x-forwarded-for') : null;
   if (forwarded) {
-    const candidate = String(forwarded).split(',')[0];
-    if (candidate) return candidate.trim();
+    const entries = String(forwarded).split(',').map((entry) => entry.trim()).filter(Boolean);
+    const candidate = entries[Math.max(0, entries.length - hops)];
+    if (candidate) return candidate;
   }
 
   return req?.ip || req?.socket?.remoteAddress || '0.0.0.0';
@@ -77,8 +90,10 @@ function createRateLimitKey(req, name = 'default') {
   return `${name}:${ip}:${safeHash(`${email}:${userAgent}`).slice(0, 12)}`;
 }
 
-export function checkRateLimit({ req, name = 'default', windowMs = 60_000, max = 5 }) {
-  const key = createRateLimitKey(req, name);
+// Pass `key` to rate-limit on something other than the client address,
+// e.g. an account id, so rotating IPs does not reset the budget.
+export function checkRateLimit({ req, name = 'default', windowMs = 60_000, max = 5, key: customKey }) {
+  const key = customKey ? `${name}:${customKey}` : createRateLimitKey(req, name);
   const now = Date.now();
   const entry = loginRateBuckets.get(key) || { count: 0, resetAt: now + windowMs };
 
@@ -147,7 +162,7 @@ export function loginRiskSummary(user, context) {
 
 export function createMfaChallenge(user, context) {
   const challengeId = crypto.randomUUID();
-  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const code = String(crypto.randomInt(100000, 1000000));
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
   const codeHash = safeHash(`${challengeId}:${code}`);
 
@@ -165,6 +180,7 @@ export function createMfaChallenge(user, context) {
     userId: String(user._id),
     codeHash,
     expiresAt,
+    attempts: 0,
     reason: context.reason || 'suspicious_login'
   });
 
@@ -183,6 +199,15 @@ export function verifyMfaChallenge(user, challengeId, code) {
 
   const codeHash = safeHash(`${challengeId}:${code}`);
   if (codeHash !== record.codeHash) {
+    record.attempts = (record.attempts || 0) + 1;
+    if (record.attempts >= MFA_MAX_ATTEMPTS) {
+      // Burn the challenge; the next sign-in must pass the password again.
+      mfaChallenges.delete(challengeId);
+      user.mfa.activeChallengeId = null;
+      user.mfa.codeHash = null;
+      user.mfa.expiresAt = null;
+      return { valid: false, reason: 'too_many_attempts' };
+    }
     return { valid: false, reason: 'invalid_code' };
   }
 

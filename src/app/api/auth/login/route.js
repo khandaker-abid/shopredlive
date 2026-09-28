@@ -11,7 +11,8 @@ import {
   updateKnownDevice,
   createMfaChallenge,
   verifyMfaChallenge,
-  verifyCaptchaChallenge
+  verifyCaptchaChallenge,
+  safeHash
 } from '../../../../lib/security';
 import { issueSessionToken } from '../../../../lib/session';
 import { deliverSecret } from '../../../../lib/secretDelivery';
@@ -50,27 +51,42 @@ export async function POST(req) {
   const mfaCode = String(body.mfaCode || '').trim();
   const mfaChallengeId = body.mfaChallengeId || '';
 
-  if (!mfaChallengeId) {
+  await connectMongo();
+
+  const user = await UserModel.findOne({ email }).select('+password');
+
+  // The CAPTCHA may only be skipped on the second leg of an MFA sign-in, i.e.
+  // when the id matches the challenge this account was issued after a
+  // CAPTCHA-verified first leg. Any other request must solve one.
+  const continuingMfa = Boolean(
+    mfaChallengeId
+    && user?.mfa?.activeChallengeId
+    && user.mfa.activeChallengeId === mfaChallengeId
+    && user.mfa.expiresAt && new Date(user.mfa.expiresAt).getTime() > Date.now()
+  );
+  if (!continuingMfa) {
     const captchaCheck = verifyCaptchaChallenge({ ...captcha, purpose: 'login' });
     if (!captchaCheck.valid) {
       return NextResponse.json({ error: 'CAPTCHA verification failed', reason: captchaCheck.reason }, { status: 400 });
     }
   }
 
-  await connectMongo();
-
-  const user = await UserModel.findOne({ email }).select('+password');
   if (!user) {
     return NextResponse.json({ validEmail: false, validPassword: false, error: 'Invalid credentials' }, { status: 401 });
   }
 
-  if (user.isLocked()) {
-    return NextResponse.json({ error: 'Account locked. Please reset your password or try later.', lockedUntil: user.lockUntil }, { status: 423 });
+  // An expired lock starts a fresh failure count.
+  if (user.lockUntil && user.lockUntil.getTime() <= Date.now()) {
+    user.failedLoginAttempts = 0;
+    user.lockUntil = null;
   }
 
   const passwordValid = await user.validatePassword(password);
   if (!passwordValid) {
     await recordLoginFailure(user);
+    if (user.isLocked()) {
+      return NextResponse.json({ error: 'Account locked. Please reset your password or try later.', lockedUntil: user.lockUntil }, { status: 423 });
+    }
     return NextResponse.json({ validEmail: true, validPassword: false, error: 'Invalid credentials' }, { status: 401 });
   }
 
@@ -96,6 +112,13 @@ export async function POST(req) {
   const deviceIsKnown = Array.isArray(user.knownDevices)
     && user.knownDevices.some((device) => device.fingerprint === deviceFingerprint && device.trusted !== false);
 
+  // A lock (from failed guesses anyone can make) only blocks unrecognized
+  // devices, so the owner can still sign in with the right password from a
+  // trusted device instead of being locked out by an attacker.
+  if (user.isLocked() && !deviceIsKnown) {
+    return NextResponse.json({ error: 'Account locked. Please reset your password or try later.', lockedUntil: user.lockUntil }, { status: 423 });
+  }
+
   if (risk.requireMfa) {
     if (!mfaChallengeId || !mfaCode) {
       const challenge = createMfaChallenge(user, { reason: risk.geoShift ? 'geo_anomaly' : 'unrecognized_device' });
@@ -118,8 +141,20 @@ export async function POST(req) {
       });
     }
 
+    // Per-account budget so rotating client addresses cannot extend guessing.
+    const mfaRate = checkRateLimit({ req, name: 'auth-mfa-account', key: safeHash(String(user._id)), windowMs: 15 * 60 * 1000, max: 10 });
+    if (!mfaRate.allowed) {
+      return NextResponse.json({ error: 'Too many verification attempts. Try again later.' }, { status: 429 });
+    }
+
     const mfaCheck = verifyMfaChallenge(user, mfaChallengeId, mfaCode);
     if (!mfaCheck.valid) {
+      // Wrong codes count toward the lockout like wrong passwords. This also
+      // persists a burned challenge after too many attempts.
+      await recordLoginFailure(user);
+      if (mfaCheck.reason === 'too_many_attempts') {
+        return NextResponse.json({ error: 'Too many incorrect codes. Sign in again to get a new code.', reason: mfaCheck.reason }, { status: 401 });
+      }
       return NextResponse.json({ mfaRequired: true, error: 'Invalid MFA code', reason: mfaCheck.reason }, { status: 401 });
     }
   }
