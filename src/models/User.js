@@ -49,6 +49,8 @@ const UserSchema = new Schema(
     }],
     passwordResetTokenHash: { type: String, select: false },
     passwordResetExpiresAt: { type: Date, select: false },
+    emailVerificationTokenHash: { type: String, select: false },
+    emailVerificationExpiresAt: { type: Date, select: false },
     mfa: {
       activeChallengeId: { type: String },
       codeHash: { type: String, select: false },

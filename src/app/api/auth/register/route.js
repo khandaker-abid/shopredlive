@@ -4,12 +4,9 @@ import UserModel from '../../../../models/User';
 import NotificationModel from '../../../../models/Notification';
 import { buildDeviceFingerprint, checkRateLimit, deriveGeoFromIp, getRequestIp, updateKnownDevice, verifyCaptchaChallenge } from '../../../../lib/security';
 import { issueSessionToken } from '../../../../lib/session';
+import { isSbuEmail, issueEmailVerification } from '../../../../lib/emailVerification';
 
 export const runtime = 'nodejs';
-
-function isSbuEmail(email) {
-  return String(email || '').toLowerCase().endsWith('@stonybrook.edu') || String(email || '').toLowerCase().endsWith('.stonybrook.edu');
-}
 
 export async function POST(req) {
   const rate = checkRateLimit({ req, name: 'auth-register', windowMs: 60 * 60 * 1000, max: 6 });
@@ -53,7 +50,9 @@ export async function POST(req) {
     products: [],
     savedProducts: [],
     profilePic: img,
-    isVerifiedStudent: isSbuEmail(email)
+    // The badge is granted only after the emailed code is redeemed at
+    // /api/auth/verify-email, proving the user controls the address.
+    isVerifiedStudent: false
   });
 
   const ip = getRequestIp(req);
@@ -66,19 +65,26 @@ export async function POST(req) {
     deviceLabel: req.headers.get('sec-ch-ua-platform') || 'Browser'
   });
 
+  const needsEmailVerification = isSbuEmail(email);
+  if (needsEmailVerification) {
+    await issueEmailVerification(user);
+  }
+
   await user.save();
 
   await NotificationModel.create({
     recipient: user._id,
     type: 'system',
     title: 'Welcome to ShopRedLive',
-    body: isSbuEmail(email)
-      ? 'Your account was verified as a Stony Brook email.'
+    body: needsEmailVerification
+      ? 'We sent a code to your Stony Brook email. Enter it at /verify-email to get the verified student badge.'
       : 'Complete your profile to unlock more seller features.'
   });
 
   const plain = user.toObject();
   delete plain.password;
+  delete plain.emailVerificationTokenHash;
+  delete plain.emailVerificationExpiresAt;
 
-  return NextResponse.json({ success: true, isVerifiedStudent: user.isVerifiedStudent, userId: user._id, user: plain, token: issueSessionToken(user) }, { status: 201 });
+  return NextResponse.json({ success: true, isVerifiedStudent: user.isVerifiedStudent, emailVerificationSent: needsEmailVerification, userId: user._id, user: plain, token: issueSessionToken(user) }, { status: 201 });
 }
