@@ -117,9 +117,10 @@ const storage = multer.diskStorage({
     }
 });
 
+const MAX_UPLOAD_FILES = 10;
 const upload = multer({
     storage,
-    limits: { fileSize: 5 * 1024 * 1024 },
+    limits: { fileSize: 5 * 1024 * 1024, files: MAX_UPLOAD_FILES, fields: 10 },
     fileFilter: (req, file, cb) => {
         const allowed = /jpeg|jpg|png|gif|webp/;
         const ext = allowed.test(path.extname(file.originalname).toLowerCase());
@@ -183,12 +184,21 @@ async function expireListings() {
     );
 }
 
+// Search text is matched literally: regex metacharacters are escaped and the
+// input is length-capped so callers cannot submit expensive patterns.
+const MAX_SEARCH_LENGTH = 100;
+const SEARCH_MAX_TIME_MS = 2000;
+
+function escapeSearchText(value) {
+    return String(value).slice(0, MAX_SEARCH_LENGTH).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function buildProductSearchQuery(params) {
     const query = { status: 'active' };
     const now = new Date();
     query.$or = [{ expiresAt: { $exists: false } }, { expiresAt: { $gt: now } }];
 
-    const q = params.q;
+    const q = typeof params.q === 'string' && params.q.trim() ? escapeSearchText(params.q.trim()) : '';
     if (q) {
         query.$and = query.$and || [];
         query.$and.push({
@@ -202,7 +212,11 @@ function buildProductSearchQuery(params) {
 
     if (params.category) query.category = params.category;
     if (params.condition) query.condition = params.condition;
-    if (params.campus) query['location.campus'] = { $regex: params.campus, $options: 'i' };
+    if (typeof params.campus === 'string' && params.campus.trim()) {
+        query['location.campus'] = { $regex: escapeSearchText(params.campus.trim()), $options: 'i' };
+    }
+    if (params.category && typeof params.category !== 'string') delete query.category;
+    if (params.condition && typeof params.condition !== 'string') delete query.condition;
 
     const allowsMeetup = parseBoolean(params.allowsMeetup);
     if (typeof allowsMeetup === 'boolean') query.allowsMeetup = allowsMeetup;
@@ -721,9 +735,22 @@ app.post("/product/:id/view", async (req, res) => {
     }
 });
 
-app.post("/upload", upload.array('images', 10), async (req, res) => {
+// Uploads need a session and are rate limited per user (60 files/hour worth of
+// requests) so anonymous callers cannot fill the disk.
+function uploadRateLimit(req, res, next) {
+    const rate = checkRateLimit({ req, name: `upload:${req.auth.userId}`, windowMs: 60 * 60 * 1000, max: 6 });
+    if (!rate.allowed) return res.status(429).json({ error: 'Upload limit reached. Try again later.' });
+    next();
+}
+
+app.post("/upload", requireAuth, uploadRateLimit, (req, res, next) => {
+    upload.array('images', MAX_UPLOAD_FILES)(req, res, (err) => {
+        if (err) return res.status(400).json({ error: err.message || 'Upload rejected' });
+        next();
+    });
+}, async (req, res) => {
     try {
-        const urls = req.files.map(file => `/uploads/${file.filename}`);
+        const urls = (req.files || []).map(file => `/uploads/${file.filename}`);
         res.json({ urls });
     } catch (error) {
         res.status(500).json({ error: 'Upload failed' });
@@ -821,8 +848,8 @@ app.post("/user/:id/saved-searches", requireAuth, requireSelf(), async (req, res
 
         const savedSearch = {
             id: `search_${Math.random().toString(36).slice(2, 10)}`,
-            name: name || query || 'Saved search',
-            query: query || '',
+            name: String(name || query || 'Saved search').slice(0, MAX_SEARCH_LENGTH),
+            query: String(query || '').slice(0, MAX_SEARCH_LENGTH),
             filters: {
                 category: filters?.category || null,
                 condition: filters?.condition || '',
@@ -892,6 +919,7 @@ app.post("/user/:id/saved-searches/:searchId/run", requireAuth, requireSelf(), a
         const matches = await ProductModel.find(query)
             .sort({ createdAt: -1 })
             .limit(20)
+            .maxTimeMS(SEARCH_MAX_TIME_MS)
             .lean();
 
         savedSearch.lastCheckedAt = new Date();
@@ -1733,8 +1761,10 @@ app.post("/reports/:id/action", requireAuth, requireAdmin, async (req, res) => {
 app.get("/products/search", async (req, res) => {
     try {
         await expireListings();
-        const { sort, page = 1, limit = 20 } = req.query;
-        const skip = (parseInt(page) - 1) * parseInt(limit);
+        const { sort } = req.query;
+        const page = Math.max(1, parseInt(req.query.page) || 1);
+        const pageSize = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
+        const skip = (page - 1) * pageSize;
         const query = buildProductSearchQuery(req.query);
         let sortObj = { bumpedAt: -1, createdAt: -1 };
         if (sort === 'price_asc') sortObj = { price: 1 };
@@ -1748,11 +1778,12 @@ app.get("/products/search", async (req, res) => {
                 .populate('category', 'name')
                 .sort(sortObj)
                 .skip(skip)
-                .limit(parseInt(limit))
+                .limit(pageSize)
+                .maxTimeMS(SEARCH_MAX_TIME_MS)
                 .lean(),
-            ProductModel.countDocuments(query)
+            ProductModel.countDocuments(query).maxTimeMS(SEARCH_MAX_TIME_MS)
         ]);
-        res.json({ products, total, page: parseInt(page), pages: Math.ceil(total / parseInt(limit)) });
+        res.json({ products, total, page, pages: Math.ceil(total / pageSize) });
     } catch (error) {
         res.status(500).json({ error: 'Failed to search products' });
     }
