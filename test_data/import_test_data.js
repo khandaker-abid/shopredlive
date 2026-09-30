@@ -10,6 +10,28 @@ const UserModel = require('../server/models/users');
 const CategoryModel = require('../server/models/category');
 
 const mongoDB = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/shopredlive';
+
+// This script wipes users, products and categories and creates accounts
+// (including admins) whose passwords are committed to the repo. Refuse to
+// run against anything but a local database unless explicitly overridden.
+function isLoopbackMongoUri(uri) {
+    try {
+        const hosts = String(uri).replace(/^mongodb(\+srv)?:\/\//, '').split('/')[0].split('@').pop().split(',');
+        return hosts.every((host) => {
+            const name = host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
+            return name === 'localhost' || name === '127.0.0.1' || name === '::1' || name === 'mongo' || name === 'mongodb';
+        });
+    } catch (e) {
+        return false;
+    }
+}
+
+if (!isLoopbackMongoUri(mongoDB) && process.env.ALLOW_REMOTE_SEED !== 'yes-wipe-this-database') {
+    console.error('Refusing to seed a non-local MongoDB. This script deletes all users and products and creates accounts with committed passwords.');
+    console.error('Set ALLOW_REMOTE_SEED=yes-wipe-this-database to override (never for production).');
+    process.exit(1);
+}
+
 mongoose.connect(mongoDB);
 
 const db = mongoose.connection;
