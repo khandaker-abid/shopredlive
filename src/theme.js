@@ -1,30 +1,30 @@
 "use client";
 import { createTheme } from "@mui/material/styles";
 
-// Dark "Red Velvet" palette inspired by deep crimson and burgundy tones
-// Updated background colors to be lighter dark gray instead of pure black
+// Dark "Red Velvet" palette: crimson accents on warm charcoal grays.
+// Backgrounds carry a slight red undertone so the reds feel less harsh.
 const redVelvet = {
   primary: {
-    main: "#8B0000", // dark red
-    light: "#A10D10",
-    dark: "#5C0000",
-    contrastText: "#FAF5F5",
+    main: "#A31621", // crimson
+    light: "#C9303C",
+    dark: "#6E0E16",
+    contrastText: "#FFF5F5",
   },
   secondary: {
-    main: "#B22222", // firebrick
-    light: "#C53A3A",
-    dark: "#7A1515",
-    contrastText: "#FAF5F5",
+    main: "#B71C1C", // brick red
+    light: "#D84343",
+    dark: "#7F1010",
+    contrastText: "#FFF5F5",
   },
   error: { main: "#EF5350" },
   warning: { main: "#F57C00" },
   info: { main: "#90CAF9" },
   success: { main: "#66BB6A" },
   background: {
-    default: "#121212", // lighter dark gray similar to TikTok dark mode
-    paper: "#1E1E1E", // slightly lighter than before
+    default: "#141214", // warm charcoal
+    paper: "#1E1B1D", // raised surfaces (cards, sidebar, dialogs)
   },
-  divider: "#2D2D2D", // adjusted to match new background
+  divider: "#332D30",
   text: {
     primary: "#F8EDED",
     secondary: "#E6C9C9",
@@ -51,7 +51,8 @@ export const theme = createTheme({
       styleOverrides: {
         root: { borderRadius: 10 },
         containedPrimary: {
-          background: "linear-gradient(135deg, #8B0000, #B22222)",
+          background: "linear-gradient(135deg, #A31621, #B71C1C)",
+          "&:hover": { background: "linear-gradient(135deg, #8A121C, #A31919)" },
         },
       },
     },
@@ -59,16 +60,16 @@ export const theme = createTheme({
       styleOverrides: {
         root: {
           backgroundImage: "none",
-          border: "1px solid #2D2D2D", // updated to match new theme
+          border: "1px solid #332D30",
         },
       },
     },
     MuiChip: {
       styleOverrides: {
         root: {
-          backgroundColor: "#2D2D2D", // updated to match new theme
+          backgroundColor: "#2A2528",
           color: redVelvet.text?.secondary || "#E6C9C9",
-          borderColor: "#3D3D3D", // updated to match new theme
+          borderColor: "#403739",
         },
       },
     },

@@ -12,7 +12,7 @@ import theme from '../theme';
 export default function RootLayout({ children }) {
   return (
     <html lang="en">
-      <body style={{ backgroundColor: '#121212' }}>
+      <body style={{ backgroundColor: '#141214' }}>
         <AppRouterCacheProvider>
           <AuthProvider>
             <ThemeProvider theme={theme}>
