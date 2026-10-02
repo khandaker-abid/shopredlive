@@ -1,27 +1,29 @@
+/* Base styles that sit underneath MUI's CssBaseline. Keep these in sync with
+   the palette in src/theme.js so nothing flashes light before MUI hydrates. */
 :root {
-  --ocean-bg: #f0f9ff; /* light ocean */
-  --ocean-white: #ffffff;
-  --ocean-ink: #0b2530; /* deep ink */
-  --ocean-primary: #0ea5e9; /* blue */
-  --ocean-primary-deep: #0c4a6e; /* deep blue */
-  --ocean-teal: #14b8a6; /* green-blue */
-  --ocean-accent: #22d3ee; /* cyan */
-  --ocean-border: #e6f2f7;
+  --srl-bg: #141214;
+  --srl-paper: #1E1B1D;
+  --srl-divider: #332D30;
+  --srl-text: #F5EDED;
+  --srl-text-secondary: #CDBDBD;
+  --srl-primary: #A31621;
+  --srl-link: #F28B8B;
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica, Arial, sans-serif; color: var(--ocean-ink); background: var(--ocean-bg); }
-a { color: var(--ocean-primary); text-decoration: none; }
+html, body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica, Arial, sans-serif; color: var(--srl-text); background: var(--srl-bg); }
+a { color: var(--srl-link); text-decoration: none; }
 
 .card {
-  border: 1px solid var(--ocean-border);
+  border: 1px solid var(--srl-divider);
   border-radius: 12px;
-  background: var(--ocean-white);
+  background: var(--srl-paper);
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, var(--ocean-primary), var(--ocean-teal));
-  color: var(--ocean-white);
+  background: var(--srl-primary);
+  color: #FFF5F5;
   border: none;
   padding: 10px 16px;
   border-radius: 8px;
@@ -32,10 +34,8 @@ a { color: var(--ocean-primary); text-decoration: none; }
   display: inline-block;
   padding: 6px 10px;
   border-radius: 999px;
-  background: #e6fffb;
-  color: #065f46;
-  border: 1px solid #ccfbf1;
+  background: #2A2528;
+  color: var(--srl-text);
+  border: 1px solid #403739;
   font-size: 12px;
 }
-
-

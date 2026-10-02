@@ -25,10 +25,12 @@ const redVelvet = {
     paper: "#1E1B1D", // raised surfaces (cards, sidebar, dialogs)
   },
   divider: "#332D30",
+  // Neutral-leaning text tones: the old pink-tinted secondary text blurred
+  // against the red accents. Secondary stays well above 7:1 on paper.
   text: {
-    primary: "#F8EDED",
-    secondary: "#E6C9C9",
-    disabled: "#BFA3A3",
+    primary: "#F5EDED",
+    secondary: "#CDBDBD",
+    disabled: "#8F8285",
   },
 };
 
@@ -68,7 +70,7 @@ export const theme = createTheme({
       styleOverrides: {
         root: {
           backgroundColor: "#2A2528",
-          color: redVelvet.text?.secondary || "#E6C9C9",
+          color: redVelvet.text.primary,
           borderColor: "#403739",
         },
       },
