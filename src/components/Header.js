@@ -13,6 +13,12 @@ import InputAdornment from '@mui/material/InputAdornment';
 import SearchIcon from '@mui/icons-material/Search';
 import NotificationBell from './NotificationBell';
 
+const navSx = {
+  color: 'text.primary',
+  whiteSpace: 'nowrap',
+  '&:hover': { backgroundColor: 'action.hover', color: 'primary.light' },
+};
+
 export default function Header() {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -61,15 +67,16 @@ export default function Header() {
     <AppBar
       position="sticky"
       sx={{
-        backgroundColor: '#121212',
+        backgroundColor: 'background.default',
+        color: 'text.primary',
         borderBottom: '1px solid',
         borderColor: 'divider',
         zIndex: 1200
       }}
     >
       <Toolbar sx={{ gap: 2 }}>
-        <Typography component={Link} href="/" variant="h6" sx={{ fontWeight: 800, color: 'text.primary', textDecoration: 'none' }}>
-          ShopRedLive
+        <Typography component={Link} href="/" variant="h6" sx={{ fontWeight: 800, color: 'text.primary', textDecoration: 'none', letterSpacing: '-0.01em' }}>
+          Shop<Box component="span" sx={{ color: 'primary.light' }}>Red</Box>Live
         </Typography>
         <Box sx={{ display: 'flex', gap: 1, flex: 1 }}>
           <TextField
@@ -85,7 +92,7 @@ export default function Header() {
                 </InputAdornment>
               ),
               sx: {
-                backgroundColor: '#1e1e1e',
+                backgroundColor: 'background.paper',
                 borderRadius: '20px',
                 '& .MuiOutlinedInput-notchedOutline': {
                   borderColor: 'divider',
@@ -106,27 +113,27 @@ export default function Header() {
             }}
           />
         </Box>
-        <Button component={Link} href="/sell" color="secondary">Sell</Button>
-        <Button component={Link} href="/messages" color="secondary">Messages</Button>
+        <Button component={Link} href="/sell" variant="text" sx={navSx}>Sell</Button>
+        <Button component={Link} href="/messages" variant="text" sx={navSx}>Messages</Button>
         {user ? (
           <>
             {user.isAdmin && (
-              <Button component={Link} href="/admin/moderation" color="secondary">
+              <Button component={Link} href="/admin/moderation" variant="text" sx={navSx}>
                 Admin
               </Button>
             )}
-            <Button component={Link} href="/profile" color="secondary">
+            <Button component={Link} href="/profile" variant="text" sx={navSx}>
               {user.name || 'Profile'}
             </Button>
-            <Button onClick={handleLogout} color="secondary">
+            <Button onClick={handleLogout} variant="text" sx={navSx}>
               Logout
             </Button>
             <NotificationBell />
           </>
         ) : (
           <>
-            <Button component={Link} href="/login" color="secondary">Login</Button>
-            <Button component={Link} href="/signup" color="secondary" variant="contained" sx={{ color: 'primary.contrastText' }}>
+            <Button component={Link} href="/login" variant="text" sx={navSx}>Login</Button>
+            <Button component={Link} href="/signup" color="primary" variant="contained">
               Sign Up
             </Button>
           </>

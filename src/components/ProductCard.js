@@ -49,11 +49,13 @@ function ProductCard({ product }) {
       flexDirection: 'column',
       minHeight: 300,
       borderRadius: 2,
-      boxShadow: 1,
-      transition: 'transform 0.2s, box-shadow 0.2s',
+      boxShadow: 'none',
+      backgroundColor: 'background.paper',
+      transition: 'transform 0.2s, border-color 0.2s, box-shadow 0.2s',
       '&:hover': {
         transform: 'translateY(-4px)',
-        boxShadow: 3,
+        borderColor: 'primary.main',
+        boxShadow: '0 6px 18px rgba(0, 0, 0, 0.45)',
       }
     }}>
       <CardActionArea LinkComponent={Link} href={`/listing/${product._id || product.id}`}>
@@ -85,13 +87,13 @@ function ProductCard({ product }) {
           </Box>
         ) : (
           <Box sx={{
-            background: 'linear-gradient(135deg, #6a11cb 0%, #2575fc 100%)',
+            background: 'linear-gradient(135deg, #6E0E16 0%, #2A2528 100%)',
             height: 200,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center'
           }}>
-            <Typography variant="h6" color="white" align="center" p={2}>
+            <Typography variant="h6" align="center" p={2} sx={{ color: 'text.primary' }}>
               {product.name}
             </Typography>
           </Box>
