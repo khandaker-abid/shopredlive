@@ -245,7 +245,7 @@ export default function ProductGrid() {
   }
 
   return (
-    <Container sx={{ py: 3 }}>
+    <Container maxWidth={false} disableGutters sx={{ py: 1 }}>
       <Box sx={{ mb: 2, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
         <Typography variant="body2" color="text.secondary">
           Showing {products.length} of {total} {total === 1 ? 'item' : 'items'}
@@ -255,9 +255,9 @@ export default function ProductGrid() {
           Save search
         </Button>
       </Box>
-      <Grid container spacing={2}>
+      <Grid container spacing={{ xs: 1.5, sm: 2 }}>
         {products.map((p) => (
-          <Grid item key={p._id || p.id} xs={6} sm={6} md={4} lg={2.4}>
+          <Grid key={p._id || p.id} size={{ xs: 6, sm: 6, md: 4, lg: 3, xl: 2.4 }}>
             <ProductCard product={p} />
           </Grid>
         ))}

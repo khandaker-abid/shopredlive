@@ -255,38 +255,46 @@ export default function ProductDetail({ id }) {
   const isOwnProduct = user && product.seller?._id === user._id;
 
   return (
-    <Box sx={{ display: { xs: 'block', md: 'grid' }, gridTemplateColumns: '1fr 1fr', gap: 3, p: 2 }}>
+    <Box sx={{
+      display: { xs: 'block', md: 'grid' },
+      gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+      gap: 4,
+      maxWidth: 1200,
+      mx: 'auto',
+      p: { xs: 1, sm: 2 }
+    }}>
       <Box>
         {product.images && product.images.length > 0 ? (
           <CardMedia
             component="img"
             image={product.images[0].startsWith('/') ? `${BACKEND_URL}${product.images[0]}` : product.images[0]}
             alt={product.name}
-            sx={{ borderRadius: 2, maxHeight: 400, objectFit: 'contain', width: '100%' }}
+            sx={{ borderRadius: 2, maxHeight: 440, objectFit: 'contain', width: '100%', backgroundColor: 'background.paper' }}
           />
         ) : (
           <Box sx={{
-            border: '1px solid #eee',
+            border: '1px solid',
+            borderColor: 'divider',
             borderRadius: 2,
             height: 400,
-            background: 'linear-gradient(135deg, #6a11cb 0%, #2575fc 100%)',
+            background: 'linear-gradient(135deg, #6E0E16 0%, #2A2528 100%)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center'
           }}>
-            <Typography variant="h5" color="white" align="center">
+            <Typography variant="h5" align="center" sx={{ color: 'text.primary', px: 2 }}>
               {product.name}
             </Typography>
           </Box>
         )}
       </Box>
 
-      <Box>
-        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1 }}>
-          <Typography variant="h4" fontWeight={700}>
+      <Box sx={{ mt: { xs: 2, md: 0 } }}>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 1, mb: 1 }}>
+          <Typography variant="h4" fontWeight={700} sx={{ wordBreak: 'break-word' }}>
             {product.name}
           </Typography>
-          <Box>
+          <Box sx={{ display: 'flex', flexShrink: 0 }}>
             <IconButton onClick={handleSave} color={saved ? 'primary' : 'default'}>
               {saved ? <BookmarkIcon /> : <BookmarkBorderIcon />}
             </IconButton>
@@ -314,11 +322,10 @@ export default function ProductDetail({ id }) {
         </Box>
 
         {!isOwnProduct && product.status === 'active' && (
-          <Box sx={{ display: 'flex', gap: 2, mb: 3 }}>
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5, mb: 3, '& > *': { flex: '1 1 140px' } }}>
             <Button
               variant="contained"
               onClick={() => setOfferOpen(true)}
-              sx={{ flex: 1 }}
             >
               Make Offer
             </Button>
@@ -326,7 +333,6 @@ export default function ProductDetail({ id }) {
               variant="contained"
               color="secondary"
               onClick={handleCheckout}
-              sx={{ flex: 1 }}
             >
               Buy Now
             </Button>
@@ -334,7 +340,6 @@ export default function ProductDetail({ id }) {
               variant="outlined"
               startIcon={<MessageIcon />}
               onClick={handleStartConversation}
-              sx={{ flex: 1 }}
             >
               Message Seller
             </Button>
@@ -354,7 +359,7 @@ export default function ProductDetail({ id }) {
           </Typography>
         )}
 
-        <Box sx={{ mt: 3, pt: 2, borderTop: '1px solid #eee' }}>
+        <Box sx={{ mt: 3, pt: 2, borderTop: '1px solid', borderColor: 'divider' }}>
           <Typography variant="subtitle1" fontWeight={600} gutterBottom>
             Seller Information
           </Typography>
