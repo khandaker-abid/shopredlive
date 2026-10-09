@@ -86,20 +86,24 @@ export default function LoginPage() {
         <Container maxWidth="sm">
           <Card
             sx={{
-              maxWidth: 350,
+              maxWidth: 420,
               margin: 'auto',
               backgroundColor: 'background.paper',
-              borderRadius: 2,
-              boxShadow: 3
+              border: '1px solid',
+              borderColor: 'divider',
+              borderTop: '3px solid',
+              borderTopColor: 'primary.main',
+              borderRadius: 3,
+              boxShadow: '0 12px 32px rgba(0, 0, 0, 0.5)'
             }}
           >
-            <CardContent sx={{ padding: 4 }}>
+            <CardContent sx={{ padding: { xs: 3, sm: 4 } }}>
               <Box sx={{ textAlign: 'center', marginBottom: 3 }}>
                 <Typography
                   variant="h4"
-                  sx={{ fontWeight: 800, color: 'text.primary', marginBottom: 1 }}
+                  sx={{ fontWeight: 800, color: 'text.primary', marginBottom: 1, letterSpacing: '-0.01em' }}
                 >
-                  ShopRedLive
+                  Shop<Box component="span" sx={{ color: 'primary.light' }}>Red</Box>Live
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
                   Sign in to continue
@@ -155,14 +159,9 @@ export default function LoginPage() {
                   sx={{
                     marginTop: 2,
                     marginBottom: 2,
-                    backgroundColor: 'primary.main',
-                    color: 'primary.contrastText',
-                    fontWeight: 'bold',
-                    textTransform: 'none',
                     fontSize: '16px',
                     padding: 1.2,
                     borderRadius: 2,
-                    '&:hover': { backgroundColor: 'primary.dark' },
                   }}
                 >
                   {loading ? 'Logging in...' : 'Log In'}
@@ -178,7 +177,7 @@ export default function LoginPage() {
               </Box>
 
               <Box sx={{ textAlign: 'center', mb: 2 }}>
-                <Link href="/forgot-password" underline="hover" sx={{ color: 'primary.main', fontWeight: 'bold' }}>
+                <Link href="/forgot-password" underline="hover" sx={{ color: 'primary.light', fontWeight: 'bold' }}>
                   Forgot password?
                 </Link>
               </Box>
@@ -189,7 +188,7 @@ export default function LoginPage() {
                   <Link
                     href="/signup"
                     underline="hover"
-                    sx={{ color: 'primary.main', fontWeight: 'bold', cursor: 'pointer' }}
+                    sx={{ color: 'primary.light', fontWeight: 'bold', cursor: 'pointer' }}
                   >
                     Sign up
                   </Link>
