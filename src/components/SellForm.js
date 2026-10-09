@@ -5,8 +5,9 @@ import { useRouter } from 'next/navigation';
 import {
   Box, Card, CardContent, TextField, Button, Typography, Divider,
   FormControl, InputLabel, Select, MenuItem, Chip, CircularProgress,
-  IconButton, ImageList, ImageListItem, FormControlLabel, Switch
+  IconButton, ImageList, ImageListItem, FormControlLabel, Switch, Collapse
 } from '@mui/material';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import CloudUploadIcon from '@mui/icons-material/CloudUpload';
 import DeleteIcon from '@mui/icons-material/Delete';
 import { useAuth } from '../context/AuthContext';
@@ -22,6 +23,7 @@ export default function SellForm() {
   const [uploading, setUploading] = useState(false);
   const [images, setImages] = useState([]);
   const [saveAsDraft, setSaveAsDraft] = useState(false);
+  const [showMore, setShowMore] = useState(false);
   const [form, setForm] = useState({
     name: '',
     price: '',
@@ -176,13 +178,13 @@ export default function SellForm() {
           <Divider sx={{ marginBottom: 3 }} />
 
           <form onSubmit={onSubmit}>
-            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
               <Box
                 sx={{
                   border: '2px dashed',
                   borderColor: 'divider',
                   borderRadius: 2,
-                  p: 3,
+                  p: 2,
                   textAlign: 'center',
                   cursor: 'pointer',
                   '&:hover': { borderColor: 'primary.main' }
@@ -201,16 +203,16 @@ export default function SellForm() {
                   <CircularProgress size={24} />
                 ) : (
                   <>
-                    <CloudUploadIcon sx={{ fontSize: 48, color: 'text.secondary', mb: 1 }} />
+                    <CloudUploadIcon sx={{ fontSize: 36, color: 'text.secondary', mb: 0.5 }} />
                     <Typography color="text.secondary">
-                      Click to upload images (max 10)
+                      Add photos (optional, up to 10)
                     </Typography>
                   </>
                 )}
               </Box>
 
               {images.length > 0 && (
-                <ImageList cols={4} rowHeight={100} gap={8}>
+                <ImageList cols={4} rowHeight={90} gap={8} sx={{ m: 0 }}>
                   {images.map((img, index) => (
                     <ImageListItem key={index} sx={{ position: 'relative' }}>
                       <img
@@ -238,59 +240,28 @@ export default function SellForm() {
 
               <TextField
                 name="name"
-                label="Item Title"
+                label="What are you selling?"
                 value={form.name}
                 onChange={onChange}
                 variant="outlined"
                 fullWidth
                 required
-                placeholder="Enter item name"
-              />
-
-              <TextField
-                name="price"
-                label="Price ($)"
-                value={form.price}
-                onChange={onChange}
-                variant="outlined"
-                type="number"
-                fullWidth
-                required
-                placeholder="0.00"
-                inputProps={{ min: 0, step: 0.01 }}
-              />
-
-              <TextField
-                name="description"
-                label="Description"
-                value={form.description}
-                onChange={onChange}
-                variant="outlined"
-                multiline
-                rows={5}
-                fullWidth
-                required
-                placeholder="Describe the item, its features, any flaws, why you're selling, etc."
+                placeholder="e.g., Calculus textbook, 8th edition"
               />
 
               <Box sx={{ display: 'flex', gap: 2, flexDirection: { xs: 'column', sm: 'row' } }}>
-                <FormControl fullWidth variant="outlined">
-                  <InputLabel id="category-label">Category</InputLabel>
-                  <Select
-                    labelId="category-label"
-                    name="category"
-                    value={form.category}
-                    onChange={onChange}
-                    label="Category"
-                  >
-                    <MenuItem value="">Select category</MenuItem>
-                    {categories.map((cat) => (
-                      <MenuItem key={cat._id} value={cat._id}>
-                        {cat.name}
-                      </MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
+                <TextField
+                  name="price"
+                  label="Price ($)"
+                  value={form.price}
+                  onChange={onChange}
+                  variant="outlined"
+                  type="number"
+                  fullWidth
+                  required
+                  placeholder="0.00"
+                  inputProps={{ min: 0, step: 0.01, inputMode: 'decimal' }}
+                />
 
                 <FormControl fullWidth variant="outlined" required>
                   <InputLabel id="condition-label">Condition</InputLabel>
@@ -310,60 +281,112 @@ export default function SellForm() {
                 </FormControl>
               </Box>
 
-              <Box sx={{ display: 'flex', gap: 2, flexDirection: { xs: 'column', sm: 'row' } }}>
-                <TextField
-                  name="campus"
-                  label="Campus"
-                  value={form.campus}
+              <FormControl fullWidth variant="outlined">
+                <InputLabel id="category-label">Category</InputLabel>
+                <Select
+                  labelId="category-label"
+                  name="category"
+                  value={form.category}
                   onChange={onChange}
-                  variant="outlined"
-                  fullWidth
-                  placeholder="e.g., Main Campus"
-                />
-                <TextField
-                  name="area"
-                  label="Area/Building"
-                  value={form.area}
-                  onChange={onChange}
-                  variant="outlined"
-                  fullWidth
-                  placeholder="e.g., Student Union"
-                />
-              </Box>
+                  label="Category"
+                >
+                  <MenuItem value="">Select category</MenuItem>
+                  {categories.map((cat) => (
+                    <MenuItem key={cat._id} value={cat._id}>
+                      {cat.name}
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
 
-              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, mt: 1 }}>
-                <Chip
-                  label="Price Negotiable"
-                  color={form.negotiable ? "primary" : "default"}
-                  variant={form.negotiable ? "filled" : "outlined"}
-                  onClick={() => setForm({...form, negotiable: !form.negotiable})}
-                  clickable
-                />
-                <Chip
-                  label="Meetup Available"
-                  color={form.allowsMeetup ? "primary" : "default"}
-                  variant={form.allowsMeetup ? "filled" : "outlined"}
-                  onClick={() => setForm({...form, allowsMeetup: !form.allowsMeetup})}
-                  clickable
-                />
-                <Chip
-                  label="Shipping Available"
-                  color={form.allowsShipping ? "primary" : "default"}
-                  variant={form.allowsShipping ? "filled" : "outlined"}
-                  onClick={() => setForm({...form, allowsShipping: !form.allowsShipping})}
-                  clickable
-                />
-              </Box>
-
-              <FormControlLabel
-                control={
-                  <Switch
-                    checked={saveAsDraft}
-                    onChange={(e) => setSaveAsDraft(e.target.checked)}
-                  />
-                }
-                label="Save as draft (not visible in search)"
+              <TextField
+                name="description"
+                label="Description"
+                value={form.description}
+                onChange={onChange}
+                variant="outlined"
+                multiline
+                minRows={3}
+                fullWidth
+                required
+                placeholder="Condition details, flaws, pickup notes..."
               />
+
+              <Box>
+                <Button
+                  variant="text"
+                  size="small"
+                  onClick={() => setShowMore((v) => !v)}
+                  aria-expanded={showMore}
+                  endIcon={
+                    <ExpandMoreIcon
+                      sx={{ transform: showMore ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }}
+                    />
+                  }
+                  sx={{ color: 'text.secondary', px: 0 }}
+                >
+                  {showMore ? 'Hide extra options' : 'More options (location, delivery, draft)'}
+                </Button>
+                <Collapse in={showMore} unmountOnExit>
+                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 2 }}>
+                    <Box sx={{ display: 'flex', gap: 2, flexDirection: { xs: 'column', sm: 'row' } }}>
+                      <TextField
+                        name="campus"
+                        label="Campus"
+                        value={form.campus}
+                        onChange={onChange}
+                        variant="outlined"
+                        fullWidth
+                        placeholder="e.g., Main Campus"
+                      />
+                      <TextField
+                        name="area"
+                        label="Area/Building"
+                        value={form.area}
+                        onChange={onChange}
+                        variant="outlined"
+                        fullWidth
+                        placeholder="e.g., Student Union"
+                      />
+                    </Box>
+
+                    <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+                      <Chip
+                        label="Price Negotiable"
+                        color={form.negotiable ? "primary" : "default"}
+                        variant={form.negotiable ? "filled" : "outlined"}
+                        onClick={() => setForm({...form, negotiable: !form.negotiable})}
+                        clickable
+                      />
+                      <Chip
+                        label="Meetup Available"
+                        color={form.allowsMeetup ? "primary" : "default"}
+                        variant={form.allowsMeetup ? "filled" : "outlined"}
+                        onClick={() => setForm({...form, allowsMeetup: !form.allowsMeetup})}
+                        clickable
+                      />
+                      <Chip
+                        label="Shipping Available"
+                        color={form.allowsShipping ? "primary" : "default"}
+                        variant={form.allowsShipping ? "filled" : "outlined"}
+                        onClick={() => setForm({...form, allowsShipping: !form.allowsShipping})}
+                        clickable
+                      />
+                    </Box>
+
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={saveAsDraft}
+                          onChange={(e) => setSaveAsDraft(e.target.checked)}
+                        />
+                      }
+                      label="Save as draft (not visible in search)"
+                    />
+                  </Box>
+                </Collapse>
+              </Box>
+
               <Typography variant="caption" color="text.secondary">
                 Listings expire after 30 days. You can renew or bump them later.
               </Typography>
@@ -373,18 +396,13 @@ export default function SellForm() {
                 variant="contained"
                 disabled={loading}
                 sx={{
-                  marginTop: 2,
-                  backgroundColor: 'primary.main',
-                  color: 'primary.contrastText',
-                  fontWeight: 'bold',
-                  textTransform: 'none',
+                  marginTop: 1,
                   fontSize: '1.1rem',
                   padding: 1.5,
                   borderRadius: 2,
-                  '&:hover': { backgroundColor: 'primary.dark' },
                 }}
               >
-                {loading ? <CircularProgress size={24} color="inherit" /> : 'List Item'}
+                {loading ? <CircularProgress size={24} color="inherit" /> : (saveAsDraft ? 'Save Draft' : 'Post Listing')}
               </Button>
             </Box>
           </form>
