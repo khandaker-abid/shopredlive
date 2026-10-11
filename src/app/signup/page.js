@@ -95,20 +95,24 @@ export default function SignupPage() {
         <Container maxWidth="sm">
           <Card
             sx={{
-              maxWidth: 400,
+              maxWidth: 420,
               margin: 'auto',
               backgroundColor: 'background.paper',
-              borderRadius: 2,
-              boxShadow: 3
+              border: '1px solid',
+              borderColor: 'divider',
+              borderTop: '3px solid',
+              borderTopColor: 'primary.main',
+              borderRadius: 3,
+              boxShadow: '0 12px 32px rgba(0, 0, 0, 0.5)'
             }}
           >
-            <CardContent sx={{ padding: 4 }}>
+            <CardContent sx={{ padding: { xs: 3, sm: 4 } }}>
               <Box sx={{ textAlign: 'center', marginBottom: 3 }}>
                 <Typography
                   variant="h4"
-                  sx={{ fontWeight: 800, color: 'text.primary', marginBottom: 1 }}
+                  sx={{ fontWeight: 800, color: 'text.primary', marginBottom: 1, letterSpacing: '-0.01em' }}
                 >
-                  ShopRedLive
+                  Shop<Box component="span" sx={{ color: 'primary.light' }}>Red</Box>Live
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
                   Create a new account
@@ -122,7 +126,7 @@ export default function SignupPage() {
               )}
 
               <form onSubmit={handleSubmit}>
-                <Box sx={{ display: 'flex', gap: 1 }}>
+                <Box sx={{ display: 'flex', gap: { xs: 0, sm: 1 }, flexDirection: { xs: 'column', sm: 'row' } }}>
                   <TextField
                     fullWidth
                     label="First Name"
@@ -197,14 +201,9 @@ export default function SignupPage() {
                   sx={{
                     marginTop: 2,
                     marginBottom: 2,
-                    backgroundColor: 'primary.main',
-                    color: 'primary.contrastText',
-                    fontWeight: 'bold',
-                    textTransform: 'none',
                     fontSize: '16px',
                     padding: 1.2,
                     borderRadius: 2,
-                    '&:hover': { backgroundColor: 'primary.dark' },
                   }}
                 >
                   {loading ? 'Creating Account...' : 'Sign Up'}
@@ -225,16 +224,14 @@ export default function SignupPage() {
                 onClick={() => router.push('/login')}
                 sx={{
                   marginBottom: 2,
-                  borderColor: 'primary.main',
-                  color: 'primary.main',
-                  fontWeight: 'bold',
-                  textTransform: 'none',
+                  borderColor: 'divider',
+                  color: 'text.primary',
                   fontSize: '16px',
                   padding: 1.2,
                   borderRadius: 2,
                   '&:hover': {
-                    borderColor: 'primary.dark',
-                    backgroundColor: 'rgba(139, 0, 0, 0.04)',
+                    borderColor: 'primary.light',
+                    backgroundColor: 'action.hover',
                   },
                 }}
               >
