@@ -14,7 +14,7 @@ export default function SellPage() {
       }}>
         <Header />
         <Box sx={{ 
-          padding: 2,
+          padding: { xs: 1.5, sm: 2 },
           backgroundColor: 'background.default',
           flex: 1
         }}>

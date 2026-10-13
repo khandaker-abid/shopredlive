@@ -150,9 +150,8 @@ export default function SellForm() {
         display: 'flex',
         justifyContent: 'center',
         alignItems: 'flex-start',
-        padding: 3,
-        backgroundColor: 'background.default',
-        minHeight: '100vh'
+        padding: { xs: 0, sm: 3 },
+        backgroundColor: 'background.default'
       }}
     >
       <Card
@@ -167,10 +166,10 @@ export default function SellForm() {
           overflow: 'visible'
         }}
       >
-        <CardContent sx={{ padding: 4 }}>
+        <CardContent sx={{ padding: { xs: 2.5, sm: 4 } }}>
           <Typography
             variant="h4"
-            sx={{ fontWeight: 800, color: 'text.primary', marginBottom: 3, textAlign: 'center' }}
+            sx={{ fontWeight: 800, color: 'text.primary', marginBottom: 3, textAlign: 'center', fontSize: { xs: '1.75rem', sm: '2.125rem' } }}
           >
             List New Item
           </Typography>

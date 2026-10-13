@@ -49,15 +49,17 @@ export default function HomePage() {
       <Header />
       <Box sx={{ 
         display: 'flex', 
+        flexDirection: { xs: 'column', md: 'row' },
         gap: 2, 
-        padding: 2, 
-        alignItems: 'flex-start',
+        padding: { xs: 1.5, sm: 2 }, 
+        alignItems: { xs: 'stretch', md: 'flex-start' },
         flex: 1,
         backgroundColor: 'background.default'
       }}>
         <Sidebar />
         <Box sx={{ 
           flex: 1,
+          minWidth: 0,
           backgroundColor: 'background.default'
         }}>
           <RecentlyViewed />

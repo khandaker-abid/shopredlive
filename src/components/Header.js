@@ -74,11 +74,11 @@ export default function Header() {
         zIndex: 1200
       }}
     >
-      <Toolbar sx={{ gap: 2 }}>
-        <Typography component={Link} href="/" variant="h6" sx={{ fontWeight: 800, color: 'text.primary', textDecoration: 'none', letterSpacing: '-0.01em' }}>
+      <Toolbar sx={{ gap: { xs: 1, sm: 2 }, flexWrap: { xs: 'wrap', md: 'nowrap' }, py: { xs: 1, md: 0 } }}>
+        <Typography component={Link} href="/" variant="h6" sx={{ fontWeight: 800, color: 'text.primary', textDecoration: 'none', letterSpacing: '-0.01em', mr: { xs: 'auto', md: 0 } }}>
           Shop<Box component="span" sx={{ color: 'primary.light' }}>Red</Box>Live
         </Typography>
-        <Box sx={{ display: 'flex', gap: 1, flex: 1 }}>
+        <Box sx={{ display: 'flex', gap: 1, flex: 1, order: { xs: 10, md: 0 }, flexBasis: { xs: '100%', md: 'auto' }, minWidth: 0 }}>
           <TextField
             size="small"
             fullWidth

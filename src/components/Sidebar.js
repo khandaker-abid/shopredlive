@@ -119,7 +119,8 @@ export default function Sidebar() {
   return (
     <Paper
       sx={{
-        width: 260,
+        width: { xs: '100%', md: 260 },
+        flexShrink: 0,
         padding: 2,
         backgroundColor: 'background.paper',
         border: `1px solid ${theme.palette.divider}`,
