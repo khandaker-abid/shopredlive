@@ -283,3 +283,245 @@ That's fine at seed-data size, but these are the hot query shapes from
 | Wishlist cleanup | `users.savedProducts` contains product | `users { savedProducts: 1 }` (multikey) |
 
 These are proposals; none are in the schemas yet.
+
+## Proposed: SQL mapping
+
+> **Proposed.** Nothing here is implemented. The team discussed whether a
+> relational database (PostgreSQL) would suit ShopRedLive better than MongoDB,
+> since most of the data is already relational: every collection except
+> `categories` is mostly foreign keys to `users` and `products`. This section
+> records how the core entities would map so we can compare honestly.
+
+### Mapping rules
+
+| Mongo pattern | Relational equivalent |
+|---|---|
+| `_id: ObjectId` | `id BIGINT GENERATED ALWAYS AS IDENTITY` (or `UUID`) |
+| `ref: 'X'` field | `x_id` foreign key with `ON DELETE` rule |
+| Array of refs (`savedProducts`, `participants`, `readBy`) | Join table with composite primary key |
+| Array of scalars (`images`, `tags`, `fraudFlags`) | Child table (`product_images`), or a Postgres `TEXT[]` where order/search doesn't matter |
+| Embedded single object (`location`, `payment`, `payoutHold`) | Prefixed columns on the parent row |
+| Embedded array of objects (`knownDevices`, `history`, `evidence`) | Child table with a FK to the parent |
+| `enum` | `CHECK (status IN (...))` or a Postgres `ENUM` type |
+| Free-form `Object` (`Notification.data`, `Report.actions.metadata`) | `JSONB` |
+| `timestamps: true` | `created_at`, `updated_at TIMESTAMPTZ` |
+
+### Core tables
+
+```mermaid
+erDiagram
+    users {
+        bigint id PK
+        text username UK
+        text email UK
+        text password_hash
+        text actual_name
+        text campus
+        int karma
+        bool is_admin
+        bool is_verified_student
+        text moderation_status
+        int failed_login_attempts
+        timestamptz lock_until
+        text stripe_account_id
+        timestamptz payouts_held_until
+    }
+    user_devices {
+        bigint user_id FK
+        text fingerprint
+        text user_agent
+        inet ip
+        bool trusted
+        timestamptz last_seen_at
+    }
+    categories {
+        bigint id PK
+        text name UK
+    }
+    products {
+        bigint id PK
+        bigint seller_id FK
+        bigint buyer_id FK
+        bigint category_id FK
+        text name
+        text description
+        numeric price
+        text condition
+        text status
+        text location_campus
+        bool negotiable
+        int views
+        timestamptz expires_at
+        timestamptz bumped_at
+    }
+    product_images {
+        bigint product_id FK
+        int position
+        text path
+    }
+    saved_products {
+        bigint user_id FK
+        bigint product_id FK
+    }
+    conversations {
+        bigint id PK
+        bigint product_id FK
+        timestamptz last_message_at
+    }
+    conversation_participants {
+        bigint conversation_id FK
+        bigint user_id FK
+    }
+    messages {
+        bigint id PK
+        bigint conversation_id FK
+        bigint sender_id FK
+        text body
+    }
+    offers {
+        bigint id PK
+        bigint product_id FK
+        bigint buyer_id FK
+        bigint seller_id FK
+        numeric amount
+        text status
+        timestamptz expires_at
+    }
+    offer_events {
+        bigint offer_id FK
+        bigint actor_id FK
+        numeric amount
+        text type
+    }
+    orders {
+        bigint id PK
+        bigint product_id FK
+        bigint buyer_id FK
+        bigint seller_id FK
+        numeric price
+        text status
+        text stripe_payment_intent_id
+        bool payout_hold_active
+        bool dispute_active
+        text_array fraud_flags
+        int risk_score
+    }
+    reviews {
+        bigint id PK
+        bigint order_id FK
+        bigint reviewer_id FK
+        bigint reviewee_id FK
+        smallint rating
+    }
+    notifications {
+        bigint id PK
+        bigint recipient_id FK
+        text type
+        text title
+        jsonb data
+        timestamptz read_at
+    }
+
+    users ||--o{ user_devices : has
+    users ||--o{ products : sells
+    categories |o--o{ products : groups
+    products ||--o{ product_images : has
+    users ||--o{ saved_products : saves
+    products ||--o{ saved_products : "saved in"
+    products |o--o{ conversations : about
+    conversations ||--|{ conversation_participants : has
+    users ||--o{ conversation_participants : joins
+    conversations ||--o{ messages : contains
+    products ||--o{ offers : receives
+    offers ||--o{ offer_events : history
+    products ||--o{ orders : "sold via"
+    users ||--o{ orders : "buys / sells"
+    orders |o--o{ reviews : reviewed
+    users ||--o{ notifications : receives
+
+    classDef ident fill:#FDECEC,stroke:#B71C1C,color:#7F0000,stroke-width:2px
+    classDef catalog fill:#E8F5E9,stroke:#2E7D32,color:#1B5E20,stroke-width:2px
+    classDef money fill:#FFF3E0,stroke:#E65100,color:#BF360C,stroke-width:2px
+    classDef social fill:#E3F2FD,stroke:#1565C0,color:#0D47A1,stroke-width:2px
+    classDef join fill:#F5F7F8,stroke:#90A4AE,color:#37474F,stroke-dasharray:4 3
+    class users,user_devices ident
+    class products,categories,product_images catalog
+    class offers,offer_events,orders money
+    class conversations,messages,reviews,notifications social
+    class saved_products,conversation_participants join
+```
+
+Not shown, but mapped the same way: `saved_searches` (child of `users`),
+`message_reads` (join `messages` x `users`), `order_shipping`,
+`order_meetups`, `order_contact_exchange` and `dispute_evidence` (1:1 / 1:N
+children of `orders`, split out because most orders use only one of
+shipping or meetup), `reports` + `report_entries`.
+
+Example DDL for the two busiest tables:
+
+```sql
+CREATE TABLE products (
+  id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  seller_id       BIGINT NOT NULL REFERENCES users(id),
+  buyer_id        BIGINT REFERENCES users(id),
+  category_id     BIGINT REFERENCES categories(id),
+  name            VARCHAR(100)  NOT NULL,
+  description     VARCHAR(2000) NOT NULL,
+  price           NUMERIC(10,2) NOT NULL CHECK (price >= 0),
+  currency        CHAR(3) NOT NULL DEFAULT 'USD',
+  condition       TEXT NOT NULL DEFAULT 'good'
+                  CHECK (condition IN ('new','like_new','good','fair','poor')),
+  status          TEXT NOT NULL DEFAULT 'active'
+                  CHECK (status IN ('active','reserved','sold','removed','draft','expired')),
+  location_campus TEXT,
+  location_area   TEXT,
+  negotiable      BOOLEAN NOT NULL DEFAULT TRUE,
+  allows_meetup   BOOLEAN NOT NULL DEFAULT TRUE,
+  allows_shipping BOOLEAN NOT NULL DEFAULT FALSE,
+  views           INTEGER NOT NULL DEFAULT 0,
+  expires_at      TIMESTAMPTZ,
+  bumped_at       TIMESTAMPTZ,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX products_feed ON products (status, bumped_at DESC, created_at DESC);
+CREATE INDEX products_seller ON products (seller_id, status);
+
+CREATE TABLE orders (
+  id                       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  product_id               BIGINT NOT NULL REFERENCES products(id),
+  buyer_id                 BIGINT NOT NULL REFERENCES users(id),
+  seller_id                BIGINT NOT NULL REFERENCES users(id),
+  status                   TEXT NOT NULL DEFAULT 'pending_payment',
+  price                    NUMERIC(10,2) NOT NULL CHECK (price >= 0),
+  currency                 CHAR(3) NOT NULL DEFAULT 'USD',
+  buyer_ip                 INET,
+  buyer_geo                JSONB,
+  fraud_flags              TEXT[] NOT NULL DEFAULT '{}',
+  risk_score               INTEGER NOT NULL DEFAULT 0,
+  stripe_payment_intent_id TEXT UNIQUE,
+  payout_hold_active       BOOLEAN NOT NULL DEFAULT FALSE,
+  payout_hold_until        TIMESTAMPTZ,
+  dispute_active           BOOLEAN NOT NULL DEFAULT FALSE,
+  dispute_status           TEXT,
+  created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at               TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX orders_buyer ON orders (buyer_id, created_at DESC);
+CREATE INDEX orders_seller ON orders (seller_id, created_at DESC);
+```
+
+### Trade-offs we noted
+
+| | MongoDB (today) | PostgreSQL (proposed) |
+|---|---|---|
+| Fit for the data | Works, but most reads are `populate()` chains, i.e. joins done in Node | Joins, FKs and `ON DELETE` handled by the database |
+| Integrity | `ref`s aren't enforced; a deleted user leaves dangling `seller` ids | Foreign keys and `CHECK` constraints enforced |
+| Money flows | Order + payout hold + product status are separate writes | One transaction around "create order + reserve product" |
+| Schema changes | Free; old docs just lack the field | Need migrations (e.g. Prisma, Knex) |
+| Code change | None | Every route in `server/server.js` and the Next.js routes that use Mongoose |
+| Ops | `mongo:7` image, already planned for the cluster | `postgres` image; same PVC pattern |
+
+Our current lean: stay on MongoDB for this semester (the deployment work
+doesn't depend on it), add the indexes above, and revisit SQL if we hit
+integrity problems with orders/payouts.
