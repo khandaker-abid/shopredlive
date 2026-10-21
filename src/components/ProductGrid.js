@@ -200,10 +200,11 @@ export default function ProductGrid() {
 
   if (loading) {
     return (
-      <Container sx={{ py: 3 }}>
-        <Grid container spacing={2}>
+      <Container maxWidth={false} disableGutters sx={{ py: 1 }} aria-busy="true">
+        <Skeleton width={180} sx={{ mb: 2 }} />
+        <Grid container spacing={{ xs: 1.5, sm: 2 }}>
           {[...Array(10)].map((_, i) => (
-            <Grid item key={i} xs={6} sm={6} md={4} lg={2.4}>
+            <Grid key={i} size={{ xs: 6, sm: 6, md: 4, lg: 3, xl: 2.4 }}>
               <Skeleton variant="rectangular" height={200} sx={{ borderRadius: 2, mb: 1 }} />
               <Skeleton width="60%" />
               <Skeleton width="40%" />

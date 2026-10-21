@@ -1,4 +1,5 @@
 'use client';
+import Box from '@mui/material/Box';
 import Header from '../../../components/Header';
 import ProductDetail from '../../../components/ProductDetail';
 import { useParams } from 'next/navigation';
@@ -8,12 +9,12 @@ export default function ListingDetailPage() {
   const id = params.id;
 
   return (
-    <div style={{ backgroundColor: '#121212', minHeight: '100vh' }}>
+    <Box sx={{ backgroundColor: 'background.default', minHeight: '100vh' }}>
       <Header />
-      <div style={{ padding: 16 }}>
+      <Box sx={{ p: { xs: 1, sm: 2 } }}>
         <ProductDetail id={id} />
-      </div>
-    </div>
+      </Box>
+    </Box>
   );
 }
 

@@ -413,15 +413,15 @@ export default function ProductDetail({ id }) {
                 </Typography>
                 <Grid container spacing={2}>
                   {moreFromSeller.map((item) => (
-                    <Grid item key={item._id} xs={12} sm={6} md={4}>
+                    <Grid key={item._id} size={{ xs: 12, sm: 6 }}>
                       <Button
                         variant="outlined"
                         fullWidth
                         onClick={() => router.push(`/listing/${item._id}`)}
-                        sx={{ textTransform: 'none', justifyContent: 'space-between' }}
+                        sx={{ textTransform: 'none', justifyContent: 'space-between', gap: 1, color: 'text.primary', borderColor: 'divider' }}
                       >
-                        <span>{item.name}</span>
-                        <span>${item.price}</span>
+                        <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{item.name}</Box>
+                        <Box component="span" sx={{ flexShrink: 0 }}>${item.price}</Box>
                       </Button>
                     </Grid>
                   ))}
@@ -435,15 +435,15 @@ export default function ProductDetail({ id }) {
                 </Typography>
                 <Grid container spacing={2}>
                   {relatedItems.map((item) => (
-                    <Grid item key={item._id} xs={12} sm={6} md={4}>
+                    <Grid key={item._id} size={{ xs: 12, sm: 6 }}>
                       <Button
                         variant="outlined"
                         fullWidth
                         onClick={() => router.push(`/listing/${item._id}`)}
-                        sx={{ textTransform: 'none', justifyContent: 'space-between' }}
+                        sx={{ textTransform: 'none', justifyContent: 'space-between', gap: 1, color: 'text.primary', borderColor: 'divider' }}
                       >
-                        <span>{item.name}</span>
-                        <span>${item.price}</span>
+                        <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{item.name}</Box>
+                        <Box component="span" sx={{ flexShrink: 0 }}>${item.price}</Box>
                       </Button>
                     </Grid>
                   ))}
