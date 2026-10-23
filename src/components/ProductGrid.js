@@ -15,10 +15,23 @@ import DialogActions from '@mui/material/DialogActions';
 import TextField from '@mui/material/TextField';
 import Snackbar from '@mui/material/Snackbar';
 import Alert from '@mui/material/Alert';
+import SearchOffIcon from '@mui/icons-material/SearchOff';
+import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
+import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 
 const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:8000';
+
+const emptyStateSx = {
+  textAlign: 'center',
+  py: { xs: 5, sm: 8 },
+  px: 2,
+  border: '1px dashed',
+  borderColor: 'divider',
+  borderRadius: 2,
+  backgroundColor: 'background.paper',
+};
 
 export default function ProductGrid() {
   const router = useRouter();
@@ -198,6 +211,41 @@ export default function ProductGrid() {
     };
   }, [loading, loadingMore, hasMore, page, fetchProducts]);
 
+  const saveDialogs = (
+    <>
+      <Dialog open={saveDialog.open} onClose={() => setSaveDialog({ open: false, name: '' })} maxWidth="sm" fullWidth>
+        <DialogTitle>Save this search</DialogTitle>
+        <DialogContent sx={{ display: 'grid', gap: 2, mt: 1 }}>
+          <TextField
+            label="Search name"
+            value={saveDialog.name}
+            onChange={(e) => setSaveDialog({ ...saveDialog, name: e.target.value })}
+            fullWidth
+          />
+          <Typography variant="caption" color="text.secondary">
+            We will alert you when new listings match these filters.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setSaveDialog({ open: false, name: '' })}>Cancel</Button>
+          <Button variant="contained" onClick={handleSaveSearch} disabled={!saveDialog.name.trim() || savingSearch}>
+            {savingSearch ? 'Saving...' : 'Save'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Snackbar
+        open={saveStatus.open}
+        autoHideDuration={4000}
+        onClose={() => setSaveStatus({ ...saveStatus, open: false })}
+      >
+        <Alert severity={saveStatus.severity} onClose={() => setSaveStatus({ ...saveStatus, open: false })}>
+          {saveStatus.message}
+        </Alert>
+      </Snackbar>
+    </>
+  );
+
   if (loading) {
     return (
       <Container maxWidth={false} disableGutters sx={{ py: 1 }} aria-busy="true">
@@ -217,30 +265,59 @@ export default function ProductGrid() {
 
   if (error) {
     return (
-      <Container sx={{ py: 3 }}>
-        <Box sx={{ textAlign: 'center', py: 6 }}>
-          <Typography variant="h6" color="error" gutterBottom>
-            Unable to load products
+      <Container maxWidth={false} disableGutters sx={{ py: 1 }}>
+        <Box role="alert" sx={emptyStateSx}>
+          <ErrorOutlineIcon sx={{ fontSize: 48, color: 'error.main', mb: 1 }} />
+          <Typography variant="h6" gutterBottom>
+            Unable to load listings
           </Typography>
-          <Typography variant="body2" color="text.secondary">
-            Please check if the server is running
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+            Something went wrong reaching the server. Check your connection and try again.
           </Typography>
+          <Button variant="outlined" onClick={() => fetchProducts(1, false)}>
+            Try again
+          </Button>
         </Box>
       </Container>
     );
   }
 
   if (products.length === 0) {
+    const q = searchParams.get('q');
     return (
-      <Container sx={{ py: 3 }}>
-        <Box sx={{ textAlign: 'center', py: 6 }}>
-          <Typography variant="h6" color="text.secondary" gutterBottom>
-            No products found
+      <Container maxWidth={false} disableGutters sx={{ py: 1 }}>
+        <Box role="status" sx={emptyStateSx}>
+          {hasActiveFilters ? (
+            <SearchOffIcon sx={{ fontSize: 48, color: 'text.secondary', mb: 1 }} />
+          ) : (
+            <Inventory2OutlinedIcon sx={{ fontSize: 48, color: 'text.secondary', mb: 1 }} />
+          )}
+          <Typography variant="h6" gutterBottom>
+            {hasActiveFilters ? 'No listings match your search' : 'No listings yet'}
           </Typography>
-          <Typography variant="body2" color="text.secondary">
-            {searchParams.get('q') ? `No results for "${searchParams.get('q')}"` : 'Check back later for new listings'}
+          <Typography variant="body2" color="text.secondary" sx={{ mb: hasActiveFilters ? 2 : 0 }}>
+            {q
+              ? `We couldn't find anything for "${q}". Try a different keyword or loosen your filters.`
+              : hasActiveFilters
+                ? 'Try removing some filters to see more items.'
+                : 'Check back later, or be the first to list something.'}
           </Typography>
+          {hasActiveFilters ? (
+            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', justifyContent: 'center' }}>
+              <Button variant="contained" onClick={() => router.push('/')}>
+                Clear search and filters
+              </Button>
+              <Button variant="outlined" onClick={openSaveDialog}>
+                Save this search
+              </Button>
+            </Box>
+          ) : (
+            <Button variant="contained" onClick={() => router.push('/sell')} sx={{ mt: 2 }}>
+              List an item
+            </Button>
+          )}
         </Box>
+        {saveDialogs}
       </Container>
     );
   }
@@ -275,36 +352,7 @@ export default function ProductGrid() {
         </Box>
       )}
 
-      <Dialog open={saveDialog.open} onClose={() => setSaveDialog({ open: false, name: '' })} maxWidth="sm" fullWidth>
-        <DialogTitle>Save this search</DialogTitle>
-        <DialogContent sx={{ display: 'grid', gap: 2, mt: 1 }}>
-          <TextField
-            label="Search name"
-            value={saveDialog.name}
-            onChange={(e) => setSaveDialog({ ...saveDialog, name: e.target.value })}
-            fullWidth
-          />
-          <Typography variant="caption" color="text.secondary">
-            We will alert you when new listings match these filters.
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setSaveDialog({ open: false, name: '' })}>Cancel</Button>
-          <Button variant="contained" onClick={handleSaveSearch} disabled={!saveDialog.name.trim() || savingSearch}>
-            {savingSearch ? 'Saving...' : 'Save'}
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      <Snackbar
-        open={saveStatus.open}
-        autoHideDuration={4000}
-        onClose={() => setSaveStatus({ ...saveStatus, open: false })}
-      >
-        <Alert severity={saveStatus.severity} onClose={() => setSaveStatus({ ...saveStatus, open: false })}>
-          {saveStatus.message}
-        </Alert>
-      </Snackbar>
+      {saveDialogs}
     </Container>
   );
 }
