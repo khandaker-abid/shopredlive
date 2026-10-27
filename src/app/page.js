@@ -1,6 +1,6 @@
 'use client';
 
-import { Box } from '@mui/material';
+import { Box, CircularProgress } from '@mui/material';
 import { useAuth } from '../context/AuthContext';
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
@@ -34,7 +34,7 @@ export default function HomePage() {
         justifyContent: 'center',
         alignItems: 'center'
       }}>
-        Loading...
+        <CircularProgress aria-label="Loading" />
       </Box>
     );
   }

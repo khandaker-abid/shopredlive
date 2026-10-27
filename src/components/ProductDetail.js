@@ -18,8 +18,10 @@ import {
   Alert,
   Rating,
   Divider,
-  Grid
+  Grid,
+  Skeleton
 } from '@mui/material';
+import SearchOffIcon from '@mui/icons-material/SearchOff';
 import BookmarkBorderIcon from '@mui/icons-material/BookmarkBorder';
 import BookmarkIcon from '@mui/icons-material/Bookmark';
 import FlagIcon from '@mui/icons-material/Flag';
@@ -233,8 +235,54 @@ export default function ProductDetail({ id }) {
     }
   };
 
-  if (loading) return <div>Loading product details...</div>;
-  if (!product) return <div>Product not found</div>;
+  if (loading) {
+    return (
+      <Box
+        aria-busy="true"
+        aria-label="Loading listing"
+        sx={{
+          display: { xs: 'block', md: 'grid' },
+          gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+          gap: 4,
+          maxWidth: 1200,
+          mx: 'auto',
+          p: { xs: 1, sm: 2 }
+        }}
+      >
+        <Skeleton variant="rounded" height={400} />
+        <Box sx={{ mt: { xs: 2, md: 0 } }}>
+          <Skeleton variant="text" width="70%" sx={{ fontSize: '2.125rem' }} />
+          <Skeleton variant="text" width="25%" sx={{ fontSize: '1.5rem', mb: 2 }} />
+          <Box sx={{ display: 'flex', gap: 1, mb: 3 }}>
+            <Skeleton variant="rounded" width={90} height={32} />
+            <Skeleton variant="rounded" width={120} height={32} />
+            <Skeleton variant="rounded" width={80} height={32} />
+          </Box>
+          <Skeleton variant="rounded" height={40} sx={{ mb: 3 }} />
+          <Skeleton variant="text" />
+          <Skeleton variant="text" />
+          <Skeleton variant="text" width="60%" />
+        </Box>
+      </Box>
+    );
+  }
+
+  if (!product) {
+    return (
+      <Box role="status" sx={{ maxWidth: 480, mx: 'auto', mt: 6, p: 4, textAlign: 'center', border: '1px dashed', borderColor: 'divider', borderRadius: 2, backgroundColor: 'background.paper' }}>
+        <SearchOffIcon sx={{ fontSize: 48, color: 'text.secondary', mb: 1 }} />
+        <Typography variant="h6" gutterBottom>
+          Listing not found
+        </Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+          This item may have been sold, removed, or the link is incorrect.
+        </Typography>
+        <Button variant="contained" onClick={() => router.push('/')}>
+          Browse listings
+        </Button>
+      </Box>
+    );
+  }
 
   const conditionLabels = {
     'new': 'New',
