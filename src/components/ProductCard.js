@@ -86,14 +86,14 @@ function ProductCard({ product }) {
             />
           </Box>
         ) : (
-          <Box sx={{
+          <Box data-testid="product-card-placeholder" aria-hidden="true" sx={{
             background: 'linear-gradient(135deg, #6E0E16 0%, #2A2528 100%)',
             height: 200,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center'
           }}>
-            <Typography variant="h6" align="center" p={2} sx={{ color: 'text.primary' }}>
+            <Typography component="span" variant="h6" align="center" p={2} sx={{ color: 'text.primary' }}>
               {product.name}
             </Typography>
           </Box>
