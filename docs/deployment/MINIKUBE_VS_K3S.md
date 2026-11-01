@@ -29,3 +29,25 @@ Which Kubernetes distribution should run on the (single) VM we're getting?
 - Starts automatically on reboot.
 - Uses containerd directly; images built with Docker need to be imported
   (`k3s ctr images import`) or pushed to a registry.
+
+## Side by side
+
+| | minikube | k3s |
+|---|---|---|
+| Intended use | Local dev / learning | Servers, edge, small prod |
+| Install | Binary + driver (Docker/VM) | Single binary, systemd service |
+| Overhead on a VM | Extra container/VM layer | Runs natively on the host |
+| Ingress | `minikube addons enable ingress` (nginx) | Traefik included |
+| Storage | hostPath default class | local-path-provisioner default class |
+| Survives reboot | Needs `minikube start` | Yes (systemd) |
+| Getting local images in | `minikube image build/load` | `k3s ctr images import` or registry |
+
+## Recommendation
+
+- **On the VM: k3s.** It is a real, conformant cluster with ingress and storage
+  already wired up, low overhead, and it comes back after a reboot.
+- **On laptops: minikube** (or k3s via k3d if someone prefers). Our manifests
+  only use standard objects (Deployment, Service, PVC, Ingress, Secret), so
+  they should apply unchanged to both. The two things that differ are the
+  ingress controller (nginx vs Traefik) and how images get into the cluster;
+  we'll avoid hardcoding an `ingressClassName` and document both image paths.
