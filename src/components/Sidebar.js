@@ -178,7 +178,7 @@ export default function Sidebar() {
           min={0}
           max={1000}
           step={10}
-          sx={{ color: 'primary.main' }}
+          sx={{ color: 'primary.light' }}
         />
         <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
           <Typography variant="caption" color="text.secondary">${priceRange[0]}</Typography>

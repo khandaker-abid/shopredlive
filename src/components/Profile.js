@@ -669,7 +669,7 @@ export default function Profile() {
                       </CardMedia>
                       <CardContent>
                         <Typography variant="subtitle2" noWrap>{item.name}</Typography>
-                        <Typography variant="body2" color="primary">${item.price}</Typography>
+                        <Typography variant="body2" color="primary.light">${item.price}</Typography>
                         {expiresAt ? (
                           <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
                             Expires {expiresAt.toLocaleDateString()}
@@ -723,7 +723,7 @@ export default function Profile() {
                     </CardMedia>
                     <CardContent>
                       <Typography variant="subtitle2" noWrap>{item.name}</Typography>
-                      <Typography variant="body2" color="primary">${item.price}</Typography>
+                      <Typography variant="body2" color="primary.light">${item.price}</Typography>
                       <Button size="small" onClick={() => handleUnsave(item._id)} sx={{ mt: 1 }}>
                         Remove
                       </Button>
@@ -766,7 +766,7 @@ export default function Profile() {
                             {isBuyer ? 'Bought from' : 'Sold to'}{' '}
                             {isBuyer ? order.seller?.actualName : order.buyer?.actualName}
                           </Typography>
-                          <Typography variant="body2" color="primary" fontWeight={600}>
+                          <Typography variant="body2" color="primary.light" fontWeight={600}>
                             ${order.price}
                           </Typography>
                           {order.meetup?.time && (

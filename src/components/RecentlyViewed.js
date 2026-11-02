@@ -47,7 +47,7 @@ export default function RecentlyViewed() {
               )}
               <CardContent sx={{ py: 1.5 }}>
                 <Typography variant="subtitle2" noWrap>{item.name}</Typography>
-                <Typography variant="body2" color="primary">${item.price}</Typography>
+                <Typography variant="body2" color="primary.light">${item.price}</Typography>
               </CardContent>
             </CardActionArea>
           </Card>

@@ -353,7 +353,7 @@ export default function ProductDetail({ id }) {
         </Box>
 
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, mb: 2 }}>
-          <Typography variant="h5" color="primary" fontWeight={700}>
+          <Typography variant="h5" color="primary.light" fontWeight={700}>
             ${product.price}
           </Typography>
           {product.negotiable && (

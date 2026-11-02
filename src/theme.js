@@ -3,10 +3,15 @@ import { createTheme } from "@mui/material/styles";
 
 // Dark "Red Velvet" palette: crimson accents on warm charcoal grays.
 // Backgrounds carry a slight red undertone so the reds feel less harsh.
+//
+// Contrast (WCAG 2.1, see docs/fall-2026/contrast-check.md):
+// primary.main is only ~2.2:1 on our dark surfaces, so it is used for fills
+// (buttons, active states) with contrastText on top. Anywhere red is used as
+// text or as a thin outline on a dark surface, use primary.light instead.
 const redVelvet = {
   primary: {
     main: "#A31621", // crimson
-    light: "#C9303C",
+    light: "#F07178", // red as text on dark surfaces (>= 5.9:1 on paper)
     dark: "#6E0E16",
     contrastText: "#FFF5F5",
   },
@@ -56,6 +61,13 @@ export const theme = createTheme({
           background: "linear-gradient(135deg, #A31621, #B71C1C)",
           "&:hover": { background: "linear-gradient(135deg, #8A121C, #A31919)" },
         },
+        // primary.main text on charcoal fails AA; use the light tint instead.
+        outlinedPrimary: {
+          color: redVelvet.primary.light,
+          borderColor: "rgba(240, 113, 120, 0.5)",
+          "&:hover": { borderColor: redVelvet.primary.light },
+        },
+        textPrimary: { color: redVelvet.primary.light },
       },
     },
     MuiCard: {
@@ -68,11 +80,29 @@ export const theme = createTheme({
     },
     MuiChip: {
       styleOverrides: {
+        // Only restyle neutral chips so filled primary chips (e.g. the
+        // selected options on the sell form) keep their red fill.
         root: {
-          backgroundColor: "#2A2528",
-          color: redVelvet.text.primary,
-          borderColor: "#403739",
+          "&.MuiChip-colorDefault": {
+            color: redVelvet.text.primary,
+            borderColor: "#403739",
+          },
+          "&.MuiChip-filled.MuiChip-colorDefault": {
+            backgroundColor: "#2A2528",
+          },
         },
+        outlinedPrimary: {
+          color: redVelvet.primary.light,
+          borderColor: redVelvet.primary.light,
+        },
+      },
+    },
+    MuiLink: {
+      defaultProps: { color: "primary.light" },
+    },
+    MuiSlider: {
+      styleOverrides: {
+        colorPrimary: { color: redVelvet.primary.light },
       },
     },
   },

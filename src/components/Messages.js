@@ -167,8 +167,8 @@ export default function Messages() {
             Please log in to view your messages
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            <a href="/login" style={{ color: 'primary.main', textDecoration: 'none' }}>Log in</a> or{' '}
-            <a href="/signup" style={{ color: 'primary.main', textDecoration: 'none' }}>Sign up</a> to access your messages
+            <a href="/login" style={{ color: 'var(--srl-link)', textDecoration: 'none' }}>Log in</a> or{' '}
+            <a href="/signup" style={{ color: 'var(--srl-link)', textDecoration: 'none' }}>Sign up</a> to access your messages
           </Typography>
         </Box>
       </Box>

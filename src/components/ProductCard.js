@@ -123,7 +123,7 @@ function ProductCard({ product }) {
           </Typography>
           <Typography
             variant="h6"
-            color="primary"
+            color="primary.light"
             fontWeight={700}
             sx={{ mb: 0.5 }}
           >
