@@ -131,7 +131,7 @@ const upload = multer({
 });
 
 const app = express();
-const port = 8000;
+const port = Number(process.env.PORT) || 8000;
 const LISTING_DURATION_DAYS = Number(process.env.LISTING_DURATION_DAYS || 30);
 const LISTING_BUMP_COOLDOWN_HOURS = Number(process.env.LISTING_BUMP_COOLDOWN_HOURS || 24);
 
@@ -144,11 +144,11 @@ app.get("/", function (req, res) {
     res.send("meep");
 });
 
-app.listen(port, () => {console.log("Server listening on port 8000...");});
+app.listen(port, () => {console.log(`Server listening on port ${port}...`);});
 
 const mongoose=require('mongoose')
 
-const mongoDB = 'mongodb://127.0.0.1:27017/shopredlive';
+const mongoDB = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/shopredlive';
 mongoose.connect(mongoDB);
 
 const db = mongoose.connection;
