@@ -82,7 +82,7 @@ Things to watch for while writing the Dockerfiles:
 
 Checked against `main` (`b7eaa9f`):
 
-1. **MongoDB URL is hardcoded.** `server/server.js` lines 82-83:
+1. **MongoDB URL is hardcoded.** *(Done 11/4: now `process.env.MONGODB_URI` with the old value as default.)* `server/server.js` lines 82-83:
    ```js
    const mongoDB = 'mongodb://127.0.0.1:27017/shopredlive';
    mongoose.connect(mongoDB);
@@ -92,7 +92,7 @@ Checked against `main` (`b7eaa9f`):
    value as the default for local dev. Note `docs/DEPLOYMENT.md` already claims
    the server reads `MONGODB_URI`; it doesn't yet. The Next.js side
    (`src/lib/mongodb.js` line 3) already does read `MONGODB_URI`.
-2. **Port is hardcoded.** `server/server.js` line 64 (`const port = 8000;`)
+2. **Port is hardcoded.** *(Done 11/4: now `process.env.PORT`, default 8000.)* `server/server.js` line 64 (`const port = 8000;`)
    and line 78 (the `app.listen` log message). Should read `PORT` with 8000 as
    the default.
 3. **Product images are saved to local disk.** `server/server.js` lines 38-49
