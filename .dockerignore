@@ -13,6 +13,7 @@ images
 !.env.example
 
 # Not needed inside images
+client
 docs
 e2e
 __tests__
