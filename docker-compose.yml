@@ -1,0 +1,43 @@
+# Local stack for testing the containers together.
+#   docker compose up --build
+# Secrets are read from your shell / a local .env file (gitignored). Only
+# placeholders are used as defaults here.
+
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    ports:
+      - "27017:27017"   # handy for Compass / mongosh from the host
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    image: shopredlive-backend:dev
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      PORT: "8000"
+      # "mongo" is the Compose service name; Docker's DNS resolves it.
+      MONGODB_URI: mongodb://mongo:27017/shopredlive
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-sk_test_replace_me}
+      SIGNALHOUSE_API_KEY: ${SIGNALHOUSE_API_KEY:-}
+      POW_CAPTCHA_DIFFICULTY: ${POW_CAPTCHA_DIFFICULTY:-3}
+    ports:
+      - "8000:8000"
+    volumes:
+      - uploads:/app/uploads
+
+volumes:
+  mongo-data:
+  uploads:
