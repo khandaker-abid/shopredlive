@@ -38,6 +38,29 @@ services:
     volumes:
       - uploads:/app/uploads
 
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+      args:
+        # Baked into the browser bundle at build time; the BROWSER calls this,
+        # so it must be the host-published port, not http://backend:8000.
+        NEXT_PUBLIC_BACKEND_URL: http://localhost:8000
+        NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY:-}
+    image: shopredlive-frontend:dev
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      # Server-side calls from Next.js API routes stay on the Compose network.
+      BACKEND_URL: http://backend:8000
+      MONGODB_URI: mongodb://mongo:27017/shopredlive
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-sk_test_replace_me}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-whsec_replace_me}
+      POW_CAPTCHA_DIFFICULTY: ${POW_CAPTCHA_DIFFICULTY:-3}
+    ports:
+      - "3000:3000"
+
 volumes:
   mongo-data:
   uploads:
