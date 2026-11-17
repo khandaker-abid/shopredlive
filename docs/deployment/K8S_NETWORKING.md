@@ -47,3 +47,28 @@ Env vars per pod:
 
 Same idea as Docker Compose, where the service name (`mongo`, `backend`) is
 also the hostname.
+
+## Caveat: `NEXT_PUBLIC_BACKEND_URL` is build-time, not runtime
+
+Next.js replaces `process.env.NEXT_PUBLIC_*` with literal strings when it
+builds the client bundle. That has two consequences for us:
+
+1. **Setting it in the pod's `env:` does nothing for the browser.** Client
+   components (`SellForm`, `ProductCard`, `ProductDetail`, ...) will keep
+   whatever value the image was built with (or the `http://localhost:8000`
+   fallback if it wasn't set). It has to be passed as a Docker build arg
+   (`Dockerfile.frontend` does `ARG NEXT_PUBLIC_BACKEND_URL`).
+2. **It must be a URL the user's browser can reach**, i.e. the public Ingress
+   host for the API (e.g. `http://api.shopredlive.local`), never
+   `http://backend:8000`. Cluster DNS names only resolve inside the cluster.
+
+`BACKEND_URL` (no `NEXT_PUBLIC_` prefix) is the opposite: it is only read on
+the server (Next.js API routes), at runtime, so it *can* and *should* be the
+in-cluster `http://backend:8000`.
+
+Practical upshot: one frontend image per environment (local cluster vs VM),
+built with that environment's public API URL. If that gets annoying, options
+are (a) serve the API under the same host via an Ingress path so the browser
+can use a relative URL, or (b) add a Next.js rewrite that proxies `/backend/*`
+to `BACKEND_URL` at runtime. Both need small frontend code changes, so not
+doing that yet.
