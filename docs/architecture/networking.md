@@ -7,6 +7,10 @@ the `NEXT_PUBLIC_BACKEND_URL` caveat is in
 [`docs/deployment/K8S_NETWORKING.md`](../deployment/K8S_NETWORKING.md); this
 doc is the picture version plus the port/URL tables.
 
+![Network topology: Compose network with published ports (bottom) and the planned cluster with Ingress, Services and pods (top)](img/networking.png)
+
+Source: [`diagrams/networking.py`](diagrams/networking.py).
+
 ## Who connects to whom
 
 Same five connections in every environment; only the addresses change.
