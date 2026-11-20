@@ -7,3 +7,4 @@ labels:
 resources:
   - namespace.yaml
   - mongo.yaml
+  - backend.yaml
