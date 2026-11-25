@@ -1,0 +1,93 @@
+@startuml
+title ShopRedLive — Proposed VM + k3s Deployment
+
+' Proposed production layout. See docs/architecture/proposed-vm-k8s.md.
+
+skinparam defaultFontName Helvetica
+skinparam shadowing false
+skinparam ArrowColor #455A64
+skinparam nodeBorderColor #455A64
+skinparam rectangleBorderColor #B71C1C
+skinparam databaseBorderColor #2E7D32
+skinparam cloudBorderColor #6A1B9A
+skinparam actorBorderColor #1565C0
+
+actor "Student\n(browser)" as student #E3F2FD
+
+cloud "DNS\nshopredlive.DOMAIN\napi.shopredlive.DOMAIN" as dns #E3F2FD
+cloud "Let's Encrypt\n(ACME HTTP-01)" as le #F3E5F5
+cloud "Stripe API" as stripe #F3E5F5
+cloud "SignalHouse API" as signalhouse #F3E5F5
+database "Off-VM backup\ntarget" as offsite #E8F5E9
+
+node "Department VM\n<<Ubuntu LTS>>" as vm #FAFAFA {
+  rectangle "Firewall (ufw)\nallow 22 campus-only, 80, 443" as fw #FFF3E0
+
+  node "k3s single node" as k3s #E0F2F1 {
+    component "Traefik\n<<bundled ingress>>\n:80 / :443" as traefik #E0F2F1
+    component "local-path-provisioner\n/var/lib/rancher/k3s/storage" as lp #F5F7F8
+
+    package "namespace cert-manager" as nscm #FFF3E0 {
+      component "cert-manager\nClusterIssuer letsencrypt" as certmanager
+    }
+
+    package "namespace shopredlive" as ns #FDECEC {
+      component "Ingress shopredlive\nTLS: shopredlive-tls" as ingress #E0F2F1
+
+      node "Deployment frontend" as fe #FDECEC {
+        artifact "shopredlive-frontend\nNext.js :3000" as feimg
+      }
+      node "Deployment backend" as be #FDECEC {
+        artifact "shopredlive-backend\nExpress :8000" as beimg
+      }
+      node "Deployment mongo" as mongo #E8F5E9 {
+        artifact "mongo:7 :27017" as mongoimg
+      }
+      node "CronJob mongo-backup" as cron #FDECEC {
+        artifact "mongodump --archive --gzip" as dump
+      }
+
+      database "PVC mongo-data\n5Gi" as pvcdb #E8F5E9
+      database "PVC uploads\n2Gi" as pvcup #E8F5E9
+      database "PVC backups\n10Gi" as pvcbk #E8F5E9
+      file "Secret\nMongo creds, Stripe,\nSignalHouse keys" as secret #FFF3E0
+    }
+  }
+}
+
+student --> dns : resolve
+student --> fw : HTTPS 443
+fw --> traefik
+traefik --> ingress : route by Host
+ingress --> fe : shopredlive.DOMAIN\nService :3000
+ingress --> be : api.shopredlive.DOMAIN\nService :8000
+fe --> be : BACKEND_URL\nhttp://backend:8000
+fe --> mongo : MONGODB_URI
+be --> mongo : MONGODB_URI\nmongodb://mongo:27017
+mongo --> pvcdb : /data/db
+be --> pvcup : /app/uploads
+cron --> mongo : dump
+cron --> pvcbk : write archive
+pvcdb ..> lp
+pvcup ..> lp
+pvcbk ..> lp
+pvcbk ..> offsite : nightly sync
+certmanager ..> ingress : issue/renew cert
+certmanager <..> le : HTTP-01
+secret ..> fe : env
+secret ..> be : env
+secret ..> mongo : env
+fe --> stripe : PaymentIntents
+be --> stripe : payout holds
+be --> signalhouse : messaging
+
+legend right
+  |= Color |= Meaning |
+  |<#FDECEC>| ShopRedLive workloads |
+  |<#E8F5E9>| Data / storage |
+  |<#E0F2F1>| Cluster edge |
+  |<#FFF3E0>| Security |
+  |<#F3E5F5>| Third party |
+endlegend
+
+@enduml
