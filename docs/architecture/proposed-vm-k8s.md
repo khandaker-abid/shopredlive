@@ -25,6 +25,11 @@ Builds on: [`docs/deployment/DEPLOYMENT_PLAN.md`](../deployment/DEPLOYMENT_PLAN.
 
 ## Overview
 
+![Proposed: internet -> firewall -> Traefik -> Ingress -> frontend/backend/mongo in namespace shopredlive, with cert-manager TLS, PVCs on local-path and nightly backups off the VM](img/proposed-vm-k8s.png)
+
+Source: [`diagrams/proposed_vm_k8s.py`](diagrams/proposed_vm_k8s.py). Mermaid
+version:
+
 ```mermaid
 flowchart TB
     user(["Student browser"])
