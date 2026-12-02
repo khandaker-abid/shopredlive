@@ -52,3 +52,21 @@ kubectl -n shopredlive delete pod -l app=backend   # uploaded images too
 ./scripts/k8s-local-down.sh          # delete app objects (PVC data is deleted too)
 ./scripts/k8s-local-down.sh --purge  # also delete the minikube profile
 ```
+
+## Ingress (local)
+
+`k8s/ingress.yaml` routes `shopredlive.local` to the frontend and
+`api.shopredlive.local` to the backend. Point both names at the cluster:
+
+```bash
+# Linux / minikube with a reachable node IP:
+echo "$(minikube -p shopredlive ip) shopredlive.local api.shopredlive.local" | sudo tee -a /etc/hosts
+
+# macOS with the docker driver: the node IP isn't reachable, so run
+minikube -p shopredlive tunnel          # keep this open
+echo "127.0.0.1 shopredlive.local api.shopredlive.local" | sudo tee -a /etc/hosts
+```
+
+Then open http://shopredlive.local. Check routing with
+`curl -H 'Host: api.shopredlive.local' http://$(minikube -p shopredlive ip)/`
+(the backend answers `GET /`).

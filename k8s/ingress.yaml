@@ -1,0 +1,37 @@
+# Host-based routing into the cluster.
+#   shopredlive.local      -> frontend:3000
+#   api.shopredlive.local  -> backend:8000  (NEXT_PUBLIC_BACKEND_URL points here)
+#
+# No ingressClassName on purpose: minikube's ingress addon (nginx) and k3s's
+# Traefik both register a default IngressClass. If yours doesn't, add
+# `ingressClassName: nginx` (or traefik) under spec.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shopredlive
+  annotations:
+    # Product uploads are up to 10 x 5 MB (server/server.js); nginx defaults
+    # to a 1 MB body limit. Traefik ignores this annotation (no default limit).
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+spec:
+  rules:
+    - host: shopredlive.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  name: http
+    - host: api.shopredlive.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: backend
+                port:
+                  name: http
