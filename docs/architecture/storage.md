@@ -4,6 +4,12 @@ Author: Josh. Where ShopRedLive keeps state on disk in each environment, how
 the Kubernetes volumes are laid out, and how we back up and restore MongoDB
 data and uploaded images.
 
+![Storage: mongo and backend pods mount RWO PVCs bound to dynamically provisioned PVs on the node disk; proposed nightly CronJob writes to a backups PVC that is synced off the VM; restore via kubectl exec](img/storage.png)
+
+Source: [`diagrams/storage.py`](diagrams/storage.py). Research notes on PVs,
+PVCs and StorageClasses:
+[`docs/deployment/PERSISTENT_STORAGE.md`](../deployment/PERSISTENT_STORAGE.md).
+
 Manifests: [`k8s/mongo.yaml`](../../k8s/mongo.yaml),
 [`k8s/backend.yaml`](../../k8s/backend.yaml). Compose:
 [`docker-compose.yml`](../../docker-compose.yml). Target VM layout:
