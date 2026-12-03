@@ -140,7 +140,7 @@ Installed with the default script. What we get out of the box and use:
 
 ### Ingress and TLS
 
-- One `Ingress` (planned `k8s/ingress.yaml`) with two host rules: site host to
+- One `Ingress` ([`k8s/ingress.yaml`](../../k8s/ingress.yaml), added 12/2) with two host rules: site host to
   `frontend:3000`, API host to `backend:8000`. No `ingressClassName`, so it
   works with Traefik on k3s and nginx on minikube.
 - **cert-manager** installed from its release manifest, plus a
@@ -180,7 +180,8 @@ reboots and redeploys, but not losing the VM. So the backup CronJob writes
 dated archives to the `backups` PVC (keep 7 daily), and a host-level timer
 syncs that directory off the VM (another department machine or object
 storage). Restore = scale backend to 0, `mongorestore --drop` from the
-archive, untar uploads, scale back up.
+archive, untar uploads, scale back up. Volume layout, backup commands and
+the restore runbook are in [`storage.md`](storage.md).
 
 Also on the VM: set the PVs' reclaim policy to `Retain` so deleting a PVC by
 accident doesn't delete data, and never run `kubectl delete -k k8s/` (it
