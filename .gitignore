@@ -45,3 +45,7 @@ Thumbs.db
 
 # Local data
 *.local
+
+# Kubernetes secrets with real values (template: k8s/secrets.example.yaml)
+k8s/secrets.yaml
+k8s/*.secret.yaml
