@@ -32,6 +32,18 @@ spec:
       containers:
         - name: mongo
           image: mongo:7
+          env:
+            # Root user is created on first start (empty /data/db only).
+            - name: MONGO_INITDB_ROOT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: shopredlive-secrets
+                  key: MONGO_INITDB_ROOT_USERNAME
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: shopredlive-secrets
+                  key: MONGO_INITDB_ROOT_PASSWORD
           ports:
             - name: mongo
               containerPort: 27017

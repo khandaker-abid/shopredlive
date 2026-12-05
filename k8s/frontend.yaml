@@ -26,8 +26,22 @@ spec:
           env:
             - name: BACKEND_URL
               value: http://backend:8000
+            # Server-side only; from the shopredlive-secrets Secret.
             - name: MONGODB_URI
-              value: mongodb://mongo:27017/shopredlive
+              valueFrom:
+                secretKeyRef:
+                  name: shopredlive-secrets
+                  key: MONGODB_URI
+            - name: STRIPE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: shopredlive-secrets
+                  key: STRIPE_SECRET_KEY
+            - name: STRIPE_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: shopredlive-secrets
+                  key: STRIPE_WEBHOOK_SECRET
           readinessProbe:
             httpGet:
               path: /

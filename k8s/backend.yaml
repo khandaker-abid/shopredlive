@@ -43,8 +43,23 @@ spec:
           env:
             - name: PORT
               value: "8000"
+            # Credentials come from the shopredlive-secrets Secret
+            # (template: k8s/secrets.example.yaml).
             - name: MONGODB_URI
-              value: mongodb://mongo:27017/shopredlive
+              valueFrom:
+                secretKeyRef:
+                  name: shopredlive-secrets
+                  key: MONGODB_URI
+            - name: STRIPE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: shopredlive-secrets
+                  key: STRIPE_SECRET_KEY
+            - name: SIGNALHOUSE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: shopredlive-secrets
+                  key: SIGNALHOUSE_API_KEY
           volumeMounts:
             - name: uploads
               mountPath: /app/uploads
