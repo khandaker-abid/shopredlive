@@ -8,6 +8,23 @@ Use this to test `k8s/` before we have the VM.
 - `minikube` and `kubectl` (`brew install minikube kubectl`)
 - ~4 CPUs / 6 GB RAM free
 
+## Secrets (one time)
+
+```bash
+cp k8s/secrets.example.yaml k8s/secrets.yaml   # gitignored
+# edit: Mongo user/password (and the matching MONGODB_URI), Stripe test keys,
+# SignalHouse key
+```
+
+The script applies `k8s/secrets.yaml` before the rest of the manifests. Pods
+referencing a missing Secret sit in `CreateContainerConfigError`. After
+changing a value: `kubectl apply -f k8s/secrets.yaml` then
+`kubectl -n shopredlive rollout restart deploy/backend deploy/frontend`.
+
+Mongo only creates the root user when its volume is empty. If you ran the
+cluster before secrets were added, delete the old data first
+(`./scripts/k8s-local-down.sh`, then up again).
+
 ## Up
 
 ```bash

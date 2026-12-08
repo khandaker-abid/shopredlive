@@ -31,6 +31,17 @@ if [[ -z "${SKIP_BUILD:-}" ]]; then
     --build-opt="build-arg=NEXT_PUBLIC_BACKEND_URL=http://${API_HOST}" "$ROOT"
 fi
 
+echo "==> applying namespace + secrets"
+kubectl apply -f "$ROOT/k8s/namespace.yaml"
+SECRETS_FILE="${SECRETS_FILE:-$ROOT/k8s/secrets.yaml}"
+if [[ -f "$SECRETS_FILE" ]]; then
+  kubectl apply -f "$SECRETS_FILE"
+elif ! kubectl -n shopredlive get secret shopredlive-secrets >/dev/null 2>&1; then
+  echo "No $SECRETS_FILE and no shopredlive-secrets in the cluster." >&2
+  echo "  cp k8s/secrets.example.yaml k8s/secrets.yaml  # then fill it in" >&2
+  exit 1
+fi
+
 echo "==> applying manifests"
 kubectl apply -k "$ROOT/k8s"
 
