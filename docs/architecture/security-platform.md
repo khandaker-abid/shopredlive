@@ -10,6 +10,10 @@ Builds on [`proposed-vm-k8s.md`](proposed-vm-k8s.md),
 [`networking.md`](networking.md) and
 [`docs/deployment/K8S_SECRETS_RESEARCH.md`](../deployment/K8S_SECRETS_RESEARCH.md).
 
+![Proposed platform security: TLS ends at Traefik, default-deny NetworkPolicy around the namespace, per-purpose Secrets, shared Redis for rate-limit/CAPTCHA/MFA state, egress only to Stripe and SignalHouse](img/security-platform.png)
+
+Source: [`diagrams/security_platform.py`](diagrams/security_platform.py).
+
 ## 1. Secrets into pods
 
 ### What's in the repo now
