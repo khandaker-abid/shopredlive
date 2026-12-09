@@ -53,10 +53,22 @@ Edit the two `host:` values in `k8s/ingress.yaml` (`shopredlive.local`,
 `api.shopredlive.local`) to the VM's hostnames. `NEXT_PUBLIC_BACKEND_URL` in
 step 2 must match the API host.
 
-## 4. Deploy
+## 4. Secrets
+
+Create the real Secret on the VM only; never commit it.
+
+```bash
+cp k8s/secrets.example.yaml k8s/secrets.yaml      # gitignored
+chmod 600 k8s/secrets.yaml
+# fill in: a strong Mongo password (same one in MONGODB_URI), live/test Stripe
+# keys, the Stripe webhook secret from step 7, SignalHouse key
+```
+
+## 5. Deploy
 
 ```bash
 kubectl apply -f k8s/namespace.yaml
+kubectl apply -f k8s/secrets.yaml
 kubectl apply -k k8s/
 kubectl -n shopredlive rollout status deploy/mongo
 kubectl -n shopredlive rollout status deploy/backend
@@ -64,7 +76,7 @@ kubectl -n shopredlive rollout status deploy/frontend
 kubectl -n shopredlive get pods,svc,pvc,ingress
 ```
 
-## 5. Smoke test
+## 6. Smoke test
 
 ```bash
 curl -i http://api.<vm-hostname>/          # backend GET / -> 200
@@ -74,10 +86,11 @@ curl -I http://<vm-hostname>/              # frontend -> 200
 Then in a browser: sign up with an `@stonybrook.edu` email, create a listing
 with a photo, restart the backend pod, and confirm the photo still loads.
 
-## 6. Stripe webhook
+## 7. Stripe webhook
 
 Add `https://<vm-hostname>/api/stripe/webhook` in the Stripe dashboard (same
-events as `docs/DEPLOYMENT.md`).
+events as `docs/DEPLOYMENT.md`), put the signing secret in `STRIPE_WEBHOOK_SECRET`
+in `k8s/secrets.yaml`, re-apply it and restart the frontend.
 
 ## Updating
 
@@ -86,6 +99,9 @@ git pull
 # rebuild + re-import the changed image(s) (step 2), then:
 kubectl -n shopredlive rollout restart deploy/backend deploy/frontend
 ```
+
+Rotating a key: edit `k8s/secrets.yaml`, `kubectl apply -f k8s/secrets.yaml`,
+then the same `rollout restart` (env vars are only read at container start).
 
 ## Still to do on the VM
 
