@@ -11,6 +11,10 @@ than caching at our size).
 
 ## Current layers
 
+![Caching layers: browser api.js cache, localStorage and HTTP cache, uncached Next.js route handlers and Express, and the proposed Redis cache-aside layer in front of MongoDB](img/caching.png)
+
+Source: [`diagrams/caching.py`](diagrams/caching.py).
+
 ```mermaid
 flowchart LR
     subgraph browser["Browser"]
