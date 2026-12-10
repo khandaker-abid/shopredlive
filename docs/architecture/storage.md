@@ -120,7 +120,7 @@ sequenceDiagram
     participant BK as PVC backups
     participant UP as PVC uploads (read-only mount)
     participant H as VM host timer (03:00)
-    participant OFF as Off-VM storage
+    participant OS as Off-VM storage
 
     CJ->>M: mongodump --uri mongodb://mongo:27017/shopredlive --archive --gzip
     M-->>CJ: archive stream
@@ -129,7 +129,7 @@ sequenceDiagram
     CJ->>BK: uploads-YYYY-MM-DD.tgz
     CJ->>BK: delete files older than 7 days
     H->>BK: read local-path directory
-    H->>OFF: rsync / rclone copy
+    H->>OS: rsync / rclone copy
 ```
 
 The uploads PVC is RWO, so on a single node the CronJob pod can mount it
