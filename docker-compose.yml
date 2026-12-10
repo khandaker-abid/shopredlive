@@ -30,6 +30,7 @@ services:
       PORT: "8000"
       # "mongo" is the Compose service name; Docker's DNS resolves it.
       MONGODB_URI: mongodb://mongo:27017/shopredlive
+      AUTH_SECRET: ${AUTH_SECRET:-local-dev-only-change-me-0123456789}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-sk_test_replace_me}
       SIGNALHOUSE_API_KEY: ${SIGNALHOUSE_API_KEY:-}
       POW_CAPTCHA_DIFFICULTY: ${POW_CAPTCHA_DIFFICULTY:-3}
@@ -55,6 +56,7 @@ services:
       # Server-side calls from Next.js API routes stay on the Compose network.
       BACKEND_URL: http://backend:8000
       MONGODB_URI: mongodb://mongo:27017/shopredlive
+      AUTH_SECRET: ${AUTH_SECRET:-local-dev-only-change-me-0123456789}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-sk_test_replace_me}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-whsec_replace_me}
       POW_CAPTCHA_DIFFICULTY: ${POW_CAPTCHA_DIFFICULTY:-3}

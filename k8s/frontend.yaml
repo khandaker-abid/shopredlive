@@ -32,6 +32,11 @@ spec:
                 secretKeyRef:
                   name: shopredlive-secrets
                   key: MONGODB_URI
+            - name: AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: shopredlive-secrets
+                  key: AUTH_SECRET
             - name: STRIPE_SECRET_KEY
               valueFrom:
                 secretKeyRef:
