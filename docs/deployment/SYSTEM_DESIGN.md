@@ -3,6 +3,8 @@
 How ShopRedLive is packaged and run on a single-node Kubernetes cluster
 (minikube on laptops, k3s on the VM). Background and decisions are in
 `DEPLOYMENT_PLAN.md`; networking details in `K8S_NETWORKING.md`.
+Architecture docs and diagrams for the whole system (current and proposed)
+are indexed in [`docs/architecture/README.md`](../architecture/README.md).
 
 ## Overview
 
